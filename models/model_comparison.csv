@@ -1,0 +1,7 @@
+Model,MAE,RMSE,R2 Score
+Random Forest - With Advance Bookings,6.954,9.178,0.9687
+Gradient Boosting,7.41,9.665,0.9653
+Random Forest,7.753,10.203,0.9613
+Random Forest - Without Advance Bookings,7.753,10.203,0.9613
+Linear Regression,9.444,12.321,0.9435
+Decision Tree,9.656,12.634,0.9406

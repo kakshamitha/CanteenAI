@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.streamlit/secrets.toml
+*.db
+*.sqlite
+.DS_Store
+app_backup.py
+app_before_attendance_model.py
+train_model_backup.py
+images/PythonCie1Merged.pdf
