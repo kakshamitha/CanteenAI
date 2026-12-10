@@ -1,0 +1,6 @@
+Strategy,Food prepared (kg),Waste (kg),Waste %,Shortage rate %,Total shortage (kg)
+Current practice,77989.8,8423.0,10.8,0.0,0.0
+Model + 0% buffer,69119.2,1410.2,2.04,51.93,1857.7
+Model + 5% buffer,72575.2,3550.3,4.89,22.68,541.9
+Model + 10% buffer,76031.1,6556.8,8.62,5.44,92.4
+Model + 15% buffer,79487.1,9932.0,12.5,0.91,11.7

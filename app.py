@@ -1,9 +1,9 @@
-
 import base64
 import html
 import sqlite3
 from pathlib import Path
 
+import altair as alt
 import joblib
 import pandas as pd
 import streamlit as st
@@ -32,6 +32,7 @@ BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "gradient_boosting_experiment.joblib"
 DATA_PATH = BASE_DIR / "data" / "hostel_food_waste.csv"
 DB_PATH = BASE_DIR / "data" / "canteen_attendance.db"
+SIM_PATH = BASE_DIR / "data" / "waste_simulation.csv"
 
 IMAGE_DIR = BASE_DIR / "images"
 
@@ -67,6 +68,14 @@ DAYS = [
     "Sunday"
 ]
 
+# Chart colours used across the app
+GREEN = "#1f6b4e"
+ORANGE = "#c0662f"
+
+# Model results shown on the dashboard
+SELECTED_MODEL_R2 = 0.9653
+SELECTED_MODEL_MAE = 7.41
+
 
 # --------------------------------------------------
 # CUSTOM CSS
@@ -74,18 +83,39 @@ DAYS = [
 
 st.markdown("""
 <style>
+    @import url('https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap');
+
     :root {
-        --green: #176b4b;
-        --green-dark: #0f5a3d;
-        --green-soft: #eaf6ef;
-        --border: #e3ebe5;
-        --ink: #172b27;
-        --muted: #60756c;
+        --bg: #f7f7f3;
+        --line: #e0e2d9;
+        --ink: #1d2b24;
+        --muted: #667168;
+        --accent: #1f6b4e;
+        --accent-dark: #165239;
+        --accent-soft: #e6efe9;
+        --terracotta: #c0662f;
     }
 
     .stApp {
-        background: #f7faf8;
-        color: #152c27;
+        background: var(--bg);
+        color: var(--ink);
+    }
+
+    .stApp, .stMarkdown, .stMarkdown p, label, input,
+    .stButton button, .stCaption, [data-testid="stMetric"] {
+        font-family: 'Source Sans 3', 'Segoe UI', sans-serif;
+    }
+
+    h1, h2, h3, h4 {
+        font-family: 'Source Serif 4', Georgia, serif;
+        color: var(--ink);
+        font-weight: 700;
+        letter-spacing: -0.01em;
+    }
+
+    h1 {
+        font-size: 2.1rem;
+        padding-bottom: .1rem;
     }
 
     header[data-testid="stHeader"] {
@@ -93,157 +123,183 @@ st.markdown("""
     }
 
     [data-testid="stAppDeployButton"],
-    .stAppDeployButton {
-        display: none;
+    .stAppDeployButton,
+    footer {
+        display: none !important;
     }
 
     .block-container {
-        padding-top: 3.5rem !important;
-        max-width: 1450px;
-    }
-
-    h1, h2, h3 {
-        color: var(--ink);
-        letter-spacing: -0.025em;
+        padding-top: 2.6rem !important;
+        max-width: 1400px;
     }
 
     /* Sidebar */
 
     [data-testid="stSidebar"] {
         background: #ffffff;
-        border-right: 1px solid var(--border);
-    }
-
-    .brand {
-        display: flex;
-        align-items: center;
-        gap: .7rem;
-        margin-bottom: .2rem;
-    }
-
-    .brand-icon {
-        font-size: 2rem;
-        line-height: 1;
+        border-right: 1px solid var(--line);
     }
 
     .brand-name {
-        font-size: 1.55rem;
-        font-weight: 800;
+        font-family: 'Source Serif 4', Georgia, serif;
+        font-size: 1.6rem;
+        font-weight: 700;
         color: var(--ink);
         line-height: 1.1;
     }
 
     .brand-name span {
-        color: var(--green);
+        color: var(--accent);
     }
 
     .brand-sub {
         font-size: .85rem;
         color: var(--muted);
+        margin-top: .15rem;
     }
 
-    [data-testid="stSidebar"] .stRadio [role="radiogroup"] {
-        gap: .25rem;
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button {
+        justify-content: flex-start;
+        text-align: left;
+        background: transparent;
+        border: none;
+        border-radius: 8px;
+        color: #3a4a41;
+        font-weight: 500;
+        padding: .55rem .9rem;
+        gap: .7rem;
     }
 
-    [data-testid="stSidebar"] .stRadio label {
-        padding: .65rem .9rem;
-        border-radius: 10px;
-        width: 100%;
-        cursor: pointer;
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {
+        background: var(--accent-soft) !important;
+        color: var(--accent-dark) !important;
+        font-weight: 600 !important;
     }
 
-    [data-testid="stSidebar"] .stRadio label:hover {
-        background: #f0f6f2;
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {
+        background: #f1f3ee;
+        color: var(--accent-dark);
     }
 
-    [data-testid="stSidebar"] .stRadio label:has(input:checked) {
-        background: #d9f0e2;
-        color: var(--green);
-        font-weight: 700;
-    }
-
-    /* Page header */
-
-    .topbar {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 1rem;
-        margin-bottom: .6rem;
-    }
-
-    .app-header {
-        font-size: 2rem;
-        font-weight: 800;
-        color: var(--ink);
-        margin-bottom: .2rem;
-        letter-spacing: -0.02em;
-    }
+    /* Text blocks */
 
     .muted {
         color: var(--muted);
-        font-size: .98rem;
+        font-size: 1rem;
+        margin-top: -.3rem;
+        margin-bottom: 1rem;
     }
 
-    .org-tag {
-        white-space: nowrap;
-        background: #fff;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        padding: .4rem .9rem;
-        font-size: .9rem;
-        color: var(--ink);
+    .note {
+        background: #f3efe1;
+        border-radius: 8px;
+        padding: .7rem 1rem;
+        color: #5b5233;
+        font-size: .92rem;
+        margin-bottom: 1.2rem;
     }
 
-    /* Cards */
-
-    .section-label {
-        padding: .8rem 1.1rem;
-        background: var(--green-soft);
-        color: var(--green-dark);
+    .card-title {
+        font-family: 'Source Serif 4', Georgia, serif;
+        font-size: 1.2rem;
         font-weight: 700;
-        border-radius: 12px 12px 0 0;
-        border: 1px solid var(--border);
-        border-bottom: 0;
-        margin: .5rem 0 0;
+        color: var(--ink);
+        margin-bottom: .5rem;
+    }
+
+    .panel-title {
+        font-family: 'Source Serif 4', Georgia, serif;
+        font-size: 1.15rem;
+        font-weight: 700;
+        color: var(--ink);
+        margin: 1.4rem 0 .4rem;
+    }
+
+    /* Boxes and inputs */
+
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        border-color: var(--line);
+        border-radius: 10px;
     }
 
     div[data-testid="stForm"] {
-        background: #fff;
-        border: 1px solid var(--border);
-        border-radius: 0 0 14px 14px;
-        padding: 1.1rem 1.2rem;
-        box-shadow: 0 1px 2px rgba(23,43,39,.04);
+        border: none;
+        padding: 0;
+        background: transparent;
     }
 
     div[data-testid="stMetric"] {
-        background: white;
-        border: 1px solid var(--border);
-        padding: 1rem;
-        border-radius: 12px;
-    }
-
-    div.stButton > button[kind="primary"],
-    div[data-testid="stFormSubmitButton"] button {
-        background: var(--green);
-        color: white;
+        background: #ffffff;
+        border: 1px solid var(--line);
+        padding: .8rem 1rem;
         border-radius: 10px;
-        border: 0;
-        padding: .7rem 1rem;
-        font-weight: 600;
     }
 
-    div[data-testid="stFormSubmitButton"] button:hover {
-        background: var(--green-dark);
-        color: white;
+    div[data-testid="stMetricLabel"] {
+        color: var(--muted);
+    }
+
+    div[data-testid="stMetricValue"] {
+        color: var(--ink);
+        font-weight: 700;
+    }
+
+    div[data-testid="stDataFrame"] {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
     }
 
     div[data-testid="stSelectbox"] > div > div,
     div[data-testid="stNumberInput"] input,
-    div[data-testid="stDateInput"] input {
-        background: #f4f6f5;
-        border-radius: 9px;
+    div[data-testid="stDateInput"] input,
+    div[data-testid="stTextInput"] input {
+        background: #f5f6f1;
+        border-radius: 8px;
+    }
+
+    div.stButton > button[kind="primary"],
+    div[data-testid="stFormSubmitButton"] button {
+        background: var(--accent);
+        color: #fff;
+        border-radius: 8px;
+        border: 0;
+        padding: .65rem 1rem;
+        font-weight: 600;
+    }
+
+    div.stButton > button[kind="primary"]:hover,
+    div[data-testid="stFormSubmitButton"] button:hover {
+        background: var(--accent-dark);
+        color: #fff;
+    }
+
+    /* Small stat blocks */
+
+    .stat-row {
+        display: flex;
+        gap: .8rem;
+        margin: .7rem 0 1rem;
+    }
+
+    .stat {
+        flex: 1;
+        background: #f5f6f1;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: .65rem .9rem;
+    }
+
+    .stat-label {
+        font-size: .8rem;
+        color: var(--muted);
+    }
+
+    .stat-value {
+        font-size: 1.6rem;
+        font-weight: 700;
+        color: var(--ink);
+        line-height: 1.25;
     }
 
     /* Prediction result */
@@ -252,35 +308,37 @@ st.markdown("""
         display: flex;
         align-items: stretch;
         background: #fff;
-        border: 1px solid var(--border);
-        min-height: 15rem;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        min-height: 14rem;
         overflow: hidden;
     }
 
     .result-text {
         flex: 1.15;
-        padding: 1.4rem 1.4rem 1.2rem;
+        padding: 1.4rem 1.5rem;
     }
 
     .result-img {
         flex: 1;
         background-size: cover;
         background-position: center;
-        min-height: 15rem;
+        min-height: 14rem;
     }
 
     .result-label {
-        color: var(--green);
+        color: var(--muted);
+        font-size: .95rem;
         font-weight: 600;
-        font-size: 1.05rem;
     }
 
     .result-value {
-        color: var(--green-dark);
-        font-size: 3.2rem;
-        font-weight: 800;
+        font-family: 'Source Serif 4', Georgia, serif;
+        color: var(--accent-dark);
+        font-size: 3.3rem;
+        font-weight: 700;
         line-height: 1.15;
-        margin: .2rem 0;
+        margin: .25rem 0;
     }
 
     .result-sub {
@@ -292,18 +350,10 @@ st.markdown("""
         color: var(--muted);
     }
 
-    .note-ok {
-        background: var(--green-soft);
-        border: 1px solid #cfe7d8;
-        border-top: 0;
-        border-radius: 0 0 14px 14px;
-        padding: .9rem 1.1rem;
-        color: var(--ink);
+    .small-note {
+        color: var(--muted);
+        font-size: .85rem;
         margin-bottom: 1rem;
-    }
-
-    .note-ok b {
-        color: var(--green-dark);
     }
 
     /* Input summary */
@@ -312,15 +362,15 @@ st.markdown("""
         width: 100%;
         border-collapse: collapse;
         background: #fff;
-        border: 1px solid var(--border);
-        border-radius: 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
         overflow: hidden;
         margin-bottom: 1rem;
     }
 
     .summary td {
-        padding: .6rem 1rem;
-        border-bottom: 1px solid #eef3ef;
+        padding: .55rem 1rem;
+        border-bottom: 1px solid #eef0ea;
         font-size: .95rem;
     }
 
@@ -330,34 +380,9 @@ st.markdown("""
 
     .summary td:first-child {
         width: 45%;
-        color: var(--ink);
-        background: #fafcfb;
-        border-right: 1px solid #eef3ef;
-    }
-
-    /* Sidebar navigation */
-
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button {
-        justify-content: flex-start;
-        text-align: left;
-        background: transparent;
-        border: none;
-        border-radius: 9px;
-        color: #35453e;
-        font-weight: 500;
-        padding: .6rem .9rem;
-        gap: .7rem;
-    }
-
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {
-        background: #d9f0e2 !important;
-        color: #176b4b !important;
-        font-weight: 700 !important;
-    }
-
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {
-        background: #f0f6f2;
-        color: #176b4b;
+        color: var(--muted);
+        background: #fafbf8;
+        border-right: 1px solid #eef0ea;
     }
 
 </style>
@@ -388,6 +413,95 @@ def load_data():
     return pd.read_csv(DATA_PATH)
 
 
+def load_simulation():
+    """Return the waste simulation table, or None if not generated."""
+
+    if SIM_PATH.exists():
+        return pd.read_csv(SIM_PATH)
+
+    return None
+
+
+def style_chart(chart):
+    """Apply a calm, consistent look to an Altair chart."""
+
+    return (
+        chart
+        .configure_view(strokeWidth=0)
+        .configure_axis(
+            gridColor="#e6e8e0",
+            domainColor="#c9cdc2",
+            tickColor="#c9cdc2",
+            labelColor="#5b665f",
+            titleColor="#5b665f"
+        )
+        .configure_legend(labelColor="#5b665f")
+    )
+
+
+def waste_strategy_chart(sim):
+    """Grouped bar chart: waste % and shortage % for each strategy."""
+
+    long = sim.melt(
+        id_vars="Strategy",
+        value_vars=["Waste %", "Shortage rate %"],
+        var_name="Metric",
+        value_name="Percent"
+    )
+
+    try:
+
+        chart = (
+            alt.Chart(long)
+            .mark_bar(
+                cornerRadiusTopLeft=3,
+                cornerRadiusTopRight=3
+            )
+            .encode(
+                x=alt.X(
+                    "Strategy:N",
+                    sort=list(sim["Strategy"]),
+                    axis=alt.Axis(
+                        labelAngle=-15,
+                        title=None,
+                        labelLimit=200
+                    )
+                ),
+                xOffset="Metric:N",
+                y=alt.Y("Percent:Q", title="Percent (%)"),
+                color=alt.Color(
+                    "Metric:N",
+                    scale=alt.Scale(
+                        domain=["Waste %", "Shortage rate %"],
+                        range=[GREEN, ORANGE]
+                    ),
+                    legend=alt.Legend(orientation="top", title=None)
+                ),
+                tooltip=[
+                    "Strategy",
+                    "Metric",
+                    alt.Tooltip("Percent:Q", format=".2f")
+                ]
+            )
+            .properties(height=340)
+        )
+
+        st.altair_chart(style_chart(chart), width="stretch")
+
+    except Exception:
+
+        st.bar_chart(
+            sim.set_index("Strategy")[["Waste %", "Shortage rate %"]],
+            color=[GREEN, ORANGE],
+            width="stretch"
+        )
+
+
+def go_to(page_name):
+    st.session_state.active_page = page_name
+    st.rerun()
+
+
 # --------------------------------------------------
 # LOAD APPLICATION DATA
 # --------------------------------------------------
@@ -403,18 +517,18 @@ df = load_data()
 with st.sidebar:
 
     st.markdown(
-        '<div class="brand"><div class="brand-icon">🍴</div>'
-        '<div><div class="brand-name">Canteen<span>AI</span></div>'
-        '<div class="brand-sub">Food Demand Prediction</div></div></div>',
+        '<div class="brand-name">Canteen<span>AI</span></div>'
+        '<div class="brand-sub">Food demand prediction</div>',
         unsafe_allow_html=True
     )
 
     st.divider()
 
     if "active_page" not in st.session_state:
-        st.session_state.active_page = "Predict Demand"
+        st.session_state.active_page = "Dashboard"
 
     navigation = [
+        ("Dashboard", ":material/dashboard:"),
         ("Predict Demand", ":material/home:"),
         ("Menu Analysis", ":material/bar_chart:"),
         ("Student Attendance", ":material/assignment:"),
@@ -432,7 +546,7 @@ with st.sidebar:
             icon=icon_name,
             key=f"nav_{label}",
             type="primary" if active else "secondary",
-            use_container_width=True
+            width="stretch"
         ):
             st.session_state.active_page = label
             st.rerun()
@@ -445,33 +559,282 @@ with st.sidebar:
 
 
 # --------------------------------------------------
-# PAGE 1: PREDICT DEMAND
+# PAGE 0: DASHBOARD
 # --------------------------------------------------
 
-if page == "Predict Demand":
+if page == "Dashboard":
+
+    st.title("Overview")
 
     st.markdown(
-        '<div class="topbar"><div>'
-        '<div class="app-header">AI-Based Food Wastage Prediction '
-        'for College Residential Dining Management</div>'
-        '<div class="muted">Enter meal and attendance details '
-        'to estimate total food demand.</div>'
-        '</div><div class="org-tag">🏢 Hostel Mess · Synthetic Demo</div></div>',
+        '<div class="muted">How much food the mess wastes today, '
+        'and what the prediction model could change.</div>',
         unsafe_allow_html=True
     )
 
-    st.warning(
-        "The prediction model is trained on synthetic hostel data. "
-        "Attendance is automatically retrieved from the hostel "
-        "register. The register contains lunch attendance, so the "
-        "same count is used as an estimate for breakfast, lunch, "
-        "and dinner. The Gradient Boosting model does not use "
-        "advance booking data. Predictions are illustrative and "
-        "have not yet been validated using real hostel operations."
+    # ----------------------------------------------
+    # KEY NUMBERS
+    # ----------------------------------------------
+
+    sim = load_simulation()
+
+    hist = df.copy()
+    hist["date"] = pd.to_datetime(hist["date"], errors="coerce")
+    hist = hist.dropna(subset=["date"])
+
+    avg_waste = hist["waste_percentage"].mean()
+
+    # Latest saved attendance from SQLite
+    latest_attendance = None
+    latest_date = None
+
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT MAX(attendance_date) FROM attendance"
+            ).fetchone()
+
+        if row and row[0]:
+            latest_date = pd.to_datetime(row[0]).date()
+            latest_attendance = get_present_count(latest_date)
+
+    except Exception:
+        pass
+
+    k1, k2, k3, k4 = st.columns(4)
+
+    k1.metric(
+        "Historical average waste",
+        f"{avg_waste:.2f}%",
+        help="Average share of prepared food that was wasted in the dataset."
+    )
+
+    # Waste with the model plus a 10% buffer, from the simulation
+    model_row = None
+    current_row = None
+
+    if sim is not None:
+        match_model = sim[sim["Strategy"] == "Model + 10% buffer"]
+        match_current = sim[sim["Strategy"] == "Current practice"]
+
+        if not match_model.empty and not match_current.empty:
+            model_row = match_model.iloc[0]
+            current_row = match_current.iloc[0]
+
+    if model_row is not None:
+
+        k2.metric(
+            "Waste with model (+10% buffer)",
+            f"{model_row['Waste %']:.2f}%",
+            delta=f"{model_row['Waste %'] - current_row['Waste %']:+.2f} pts",
+            delta_color="inverse",
+            help="Simulated on the held-out test period."
+        )
+
+    else:
+
+        k2.metric(
+            "Waste with model (+10% buffer)",
+            "—",
+            help="Run waste_simulation.py to generate this value."
+        )
+
+    k3.metric(
+        "Model error (MAE)",
+        f"{SELECTED_MODEL_MAE:.2f} kg",
+        help=f"Gradient Boosting. R² = {SELECTED_MODEL_R2}."
+    )
+
+    if latest_attendance is not None:
+
+        k4.metric(
+            "Latest attendance",
+            f"{latest_attendance}",
+            help=f"Students present on {latest_date.strftime('%d %B %Y')}."
+        )
+
+    else:
+
+        k4.metric("Latest attendance", "—")
+
+    # ----------------------------------------------
+    # TREND AND MEAL CHARTS
+    # ----------------------------------------------
+
+    left, right = st.columns(2, gap="large")
+
+    with left:
+
+        st.markdown(
+            '<div class="panel-title">Monthly waste trend</div>',
+            unsafe_allow_html=True
+        )
+
+        monthly = (
+            hist
+            .groupby(hist["date"].dt.to_period("M").dt.to_timestamp())
+            ["waste_percentage"]
+            .mean()
+            .reset_index()
+        )
+
+        trend = (
+            alt.Chart(monthly)
+            .mark_line(
+                color=GREEN,
+                strokeWidth=2.5,
+                point=alt.OverlayMarkDef(
+                    size=35,
+                    filled=True,
+                    color=GREEN
+                )
+            )
+            .encode(
+                x=alt.X("date:T", title=None),
+                y=alt.Y("waste_percentage:Q", title="Waste (%)"),
+                tooltip=[
+                    alt.Tooltip("date:T", title="Month", format="%b %Y"),
+                    alt.Tooltip(
+                        "waste_percentage:Q",
+                        title="Waste %",
+                        format=".2f"
+                    )
+                ]
+            )
+            .properties(height=300)
+        )
+
+        st.altair_chart(style_chart(trend), width="stretch")
+
+    with right:
+
+        st.markdown(
+            '<div class="panel-title">Average waste by meal</div>',
+            unsafe_allow_html=True
+        )
+
+        by_meal = (
+            hist
+            .groupby("meal_category")["waste_percentage"]
+            .mean()
+            .reset_index()
+        )
+
+        meal_chart = (
+            alt.Chart(by_meal)
+            .mark_bar(
+                color=GREEN,
+                cornerRadiusTopLeft=3,
+                cornerRadiusTopRight=3
+            )
+            .encode(
+                x=alt.X(
+                    "meal_category:N",
+                    sort=["Breakfast", "Lunch", "Dinner"],
+                    axis=alt.Axis(labelAngle=0),
+                    title=None
+                ),
+                y=alt.Y("waste_percentage:Q", title="Waste (%)"),
+                tooltip=[
+                    alt.Tooltip("meal_category:N", title="Meal"),
+                    alt.Tooltip(
+                        "waste_percentage:Q",
+                        title="Waste %",
+                        format=".2f"
+                    )
+                ]
+            )
+            .properties(height=300)
+        )
+
+        st.altair_chart(style_chart(meal_chart), width="stretch")
+
+    # ----------------------------------------------
+    # WASTE REDUCTION RESULT
+    # ----------------------------------------------
+
+    st.markdown(
+        '<div class="panel-title">Waste and shortage by strategy</div>',
+        unsafe_allow_html=True
+    )
+
+    if sim is not None:
+
+        waste_strategy_chart(sim)
+
+        st.caption(
+            "Simulated on the held-out synthetic test period. "
+            "A larger buffer lowers shortage risk but increases waste. "
+            "The 10% buffer is the recommended balance."
+        )
+
+    else:
+
+        st.info("Run waste_simulation.py to show this chart.")
+
+    # ----------------------------------------------
+    # QUICK ACTIONS
+    # ----------------------------------------------
+
+    st.markdown(
+        '<div class="panel-title">Go to</div>',
+        unsafe_allow_html=True
+    )
+
+    q1, q2, q3 = st.columns(3)
+
+    if q1.button(
+        "Mark today's attendance",
+        icon=":material/assignment:",
+        width="stretch"
+    ):
+        go_to("Student Attendance")
+
+    if q2.button(
+        "Predict food demand",
+        icon=":material/home:",
+        type="primary",
+        width="stretch"
+    ):
+        go_to("Predict Demand")
+
+    if q3.button(
+        "View model performance",
+        icon=":material/show_chart:",
+        width="stretch"
+    ):
+        go_to("Model Performance")
+
+    st.caption(
+        "All figures come from synthetic hostel data and illustrate "
+        "the method; they are not measurements from a real hostel."
+    )
+
+
+# --------------------------------------------------
+# PAGE 1: PREDICT DEMAND
+# --------------------------------------------------
+
+elif page == "Predict Demand":
+
+    st.title("Predict food demand")
+
+    st.markdown(
+        '<div class="muted">Estimate how much to cook for a meal, '
+        'based on the saved attendance count.</div>',
+        unsafe_allow_html=True
+    )
+
+    st.markdown(
+        '<div class="note">Prototype trained on synthetic hostel data. '
+        'The register holds lunch attendance only, so breakfast and '
+        'dinner use the same count as an estimate. Not yet validated '
+        'on real hostel operations.</div>',
+        unsafe_allow_html=True
     )
 
     left, right = st.columns(
-        [1, 1.15],
+        [1, 1.1],
         gap="large"
     )
 
@@ -481,220 +844,225 @@ if page == "Predict Demand":
 
     with left:
 
-        st.markdown(
-            '<div class="section-label">🗓️ Attendance and Meal Details</div>',
-            unsafe_allow_html=True
-        )
+        with st.container(border=True):
 
-        meal = st.selectbox(
-            "Meal Category",
-            ["Breakfast", "Lunch", "Dinner"]
-        )
+            st.markdown(
+                '<div class="card-title">Meal and attendance</div>',
+                unsafe_allow_html=True
+            )
 
-        menus = sorted(
-            df.loc[
-                df["meal_category"] == meal,
-                "menu_name"
-            ].dropna().unique().tolist()
-        )
+            meal = st.selectbox(
+                "Meal",
+                ["Breakfast", "Lunch", "Dinner"]
+            )
 
-        if not menus:
-            st.error(f"No menu data available for {meal}.")
-            st.stop()
+            menus = sorted(
+                df.loc[
+                    df["meal_category"] == meal,
+                    "menu_name"
+                ].dropna().unique().tolist()
+            )
 
-        # Retrieve saved attendance dates from SQLite.
-        if not DB_PATH.exists():
-            st.error("Attendance database not found.")
-            st.stop()
+            if not menus:
+                st.error(f"No menu data available for {meal}.")
+                st.stop()
 
-        try:
-            with sqlite3.connect(DB_PATH) as conn:
+            # Retrieve saved attendance dates from SQLite.
+            if not DB_PATH.exists():
+                st.error("Attendance database not found.")
+                st.stop()
 
-                attendance_dates = pd.read_sql_query(
-                    """
-                    SELECT DISTINCT attendance_date
-                    FROM attendance
-                    ORDER BY attendance_date DESC
-                    """,
-                    conn
+            try:
+                with sqlite3.connect(DB_PATH) as conn:
+
+                    attendance_dates = pd.read_sql_query(
+                        """
+                        SELECT DISTINCT attendance_date
+                        FROM attendance
+                        ORDER BY attendance_date DESC
+                        """,
+                        conn
+                    )
+
+            except sqlite3.Error as exc:
+                st.error(f"Could not retrieve attendance dates: {exc}")
+                st.stop()
+
+            if attendance_dates.empty:
+                st.warning(
+                    "No saved attendance records found. "
+                    "Please mark and save attendance first."
+                )
+                st.stop()
+
+            available_dates = pd.to_datetime(
+                attendance_dates["attendance_date"],
+                errors="coerce"
+            ).dropna().dt.date.tolist()
+
+            if not available_dates:
+                st.warning("No valid attendance dates found.")
+                st.stop()
+
+            date = st.selectbox(
+                "Attendance date",
+                available_dates,
+                format_func=lambda d: d.strftime("%d %B %Y")
+            )
+
+            # Retrieve actual present count from SQLite.
+            residents = get_present_count(date)
+
+            if residents is None:
+                st.error(
+                    "Attendance has not been saved for this date."
+                )
+                st.stop()
+
+            # Warn when attendance is far below the training range.
+            min_train = int(df["residents_present"].quantile(0.05))
+
+            if residents < min_train:
+                st.warning(
+                    f"Attendance ({residents}) is far below the training "
+                    f"range (typically {min_train}+). The prediction may "
+                    "be unreliable."
                 )
 
-        except sqlite3.Error as exc:
-            st.error(f"Could not retrieve attendance dates: {exc}")
-            st.stop()
+            day = date.strftime("%A")
 
-        if attendance_dates.empty:
-            st.warning(
-                "No saved attendance records found. "
-                "Please mark and save attendance first."
-            )
-            st.stop()
-
-        available_dates = pd.to_datetime(
-            attendance_dates["attendance_date"],
-            errors="coerce"
-        ).dropna().dt.date.tolist()
-
-        if not available_dates:
-            st.warning("No valid attendance dates found.")
-            st.stop()
-
-        date = st.selectbox(
-            "Select Attendance Date",
-            available_dates,
-            format_func=lambda d: d.strftime("%d %B %Y")
-        )
-
-        # Retrieve actual present count from SQLite.
-        residents = get_present_count(date)
-
-        if residents is None:
-            st.error(
-                "Attendance has not been saved for this date."
-            )
-            st.stop()
-
-        day = date.strftime("%A")
-
-        st.metric(
-            "Students Present (SQLite)",
-            residents
-        )
-
-        st.caption(
-            "Live count retrieved from saved lunch attendance. "
-            "For breakfast and dinner, this lunch count is used "
-            "as an estimate."
-        )
-
-        # ------------------------------------------
-        # PREDICTION FORM
-        # ------------------------------------------
-
-        with st.form("prediction_form"):
-
-            st.write(f"Day: **{day}**")
-
-            menu = st.selectbox(
-                "Menu Name",
-                menus
+            st.markdown(
+                '<div class="stat-row">'
+                '<div class="stat"><div class="stat-label">'
+                'Students present (saved)</div>'
+                f'<div class="stat-value">{residents}</div></div>'
+                '<div class="stat"><div class="stat-label">Day</div>'
+                f'<div class="stat-value">{day}</div></div>'
+                '</div>',
+                unsafe_allow_html=True
             )
 
-            c1, c2 = st.columns(2)
+            # --------------------------------------
+            # PREDICTION FORM
+            # --------------------------------------
 
-            with c1:
+            with st.form("prediction_form"):
 
-                exam = st.checkbox("Exam Day")
-
-                vacation = st.checkbox("Vacation")
-
-                temperature = st.number_input(
-                    "Temperature (°C)",
-                    min_value=-10.0,
-                    max_value=55.0,
-                    value=27.0
+                menu = st.selectbox(
+                    "Menu",
+                    menus
                 )
 
-            with c2:
+                c1, c2 = st.columns(2)
 
-                festival = st.checkbox("Festival")
+                with c1:
 
-                special_event = st.checkbox("Special Event")
+                    exam = st.checkbox("Exam day")
 
-                rain = st.slider(
-                    "Rain Index",
+                    vacation = st.checkbox("Vacation")
+
+                    temperature = st.number_input(
+                        "Temperature (°C)",
+                        min_value=-10.0,
+                        max_value=55.0,
+                        value=27.0
+                    )
+
+                with c2:
+
+                    festival = st.checkbox("Festival")
+
+                    special_event = st.checkbox("Special event")
+
+                    rain = st.slider(
+                        "Rain index",
+                        0.0,
+                        1.0,
+                        0.1,
+                        step=0.001
+                    )
+
+                popularity = st.slider(
+                    "Menu popularity score",
                     0.0,
                     1.0,
-                    0.1,
+                    0.8,
                     step=0.001
                 )
 
-            popularity = st.slider(
-                "Menu Popularity Score",
-                0.0,
-                1.0,
-                0.8,
-                step=0.001
-            )
-
-            submitted = st.form_submit_button(
-                "✦ Predict Food Requirement",
-                use_container_width=True,
-                type="primary"
-            )
-
-        # ------------------------------------------
-        # RUN PREDICTION
-        # ------------------------------------------
-
-        if submitted:
-
-            try:
-
-                row = pd.DataFrame([{
-
-                    "meal_category": meal,
-
-                    "menu_name": menu,
-
-                    "residents_present": residents,
-
-                    "day_of_week": DAYS.index(day),
-
-                    "weekend_flag": int(
-                        day in ("Saturday", "Sunday")
-                    ),
-
-                    "exam_flag": int(exam),
-
-                    "vacation_flag": int(vacation),
-
-                    "festival_flag": int(festival),
-
-                    "special_event_flag": int(special_event),
-
-                    "temperature_c": temperature,
-
-                    "rain_index": rain,
-
-                    "menu_popularity_score": popularity
-
-                }])
-
-                prediction = max(
-                    0.0,
-                    float(model.predict(row[FEATURES])[0])
+                submitted = st.form_submit_button(
+                    "Predict food requirement",
+                    width="stretch",
+                    type="primary"
                 )
 
-                st.session_state["last_prediction"] = {
+            # --------------------------------------
+            # RUN PREDICTION
+            # --------------------------------------
 
-                    "prediction": prediction,
-                    "meal": meal,
-                    "menu": menu,
-                    "date": str(date),
-                    "day": day,
-                    "residents": residents
+            if submitted:
 
-                }
+                try:
 
-                st.success(
-                    "Prediction generated successfully!"
-                )
+                    row = pd.DataFrame([{
 
-            except Exception as exc:
+                        "meal_category": meal,
 
-                st.error(f"Prediction failed: {exc}")
+                        "menu_name": menu,
+
+                        "residents_present": residents,
+
+                        "day_of_week": DAYS.index(day),
+
+                        "weekend_flag": int(
+                            day in ("Saturday", "Sunday")
+                        ),
+
+                        "exam_flag": int(exam),
+
+                        "vacation_flag": int(vacation),
+
+                        "festival_flag": int(festival),
+
+                        "special_event_flag": int(special_event),
+
+                        "temperature_c": temperature,
+
+                        "rain_index": rain,
+
+                        "menu_popularity_score": popularity
+
+                    }])
+
+                    prediction = max(
+                        0.0,
+                        float(model.predict(row[FEATURES])[0])
+                    )
+
+                    st.session_state["last_prediction"] = {
+
+                        "prediction": prediction,
+                        "meal": meal,
+                        "menu": menu,
+                        "date": str(date),
+                        "day": day,
+                        "residents": residents
+
+                    }
+
+                    st.success(
+                        "Prediction generated."
+                    )
+
+                except Exception as exc:
+
+                    st.error(f"Prediction failed: {exc}")
 
     # ----------------------------------------------
     # RIGHT: PREDICTION RESULT
     # ----------------------------------------------
 
     with right:
-
-        st.markdown(
-            '<div class="section-label">Prediction Result</div>',
-            unsafe_allow_html=True
-        )
 
         result = st.session_state.get("last_prediction")
 
@@ -728,20 +1096,19 @@ if page == "Predict Demand":
         if result:
 
             text_html = (
-                '<div class="result-label">Predicted Quantity</div>'
+                '<div class="result-label">Predicted quantity</div>'
                 f'<div class="result-value">{result["prediction"]:.0f} kg</div>'
-                f'<div class="result-sub">of food for '
-                f'{html.escape(result["meal"].lower())} · '
-                f'{html.escape(result["menu"])}</div>'
+                f'<div class="result-sub">for {html.escape(result["meal"].lower())}'
+                f' · {html.escape(result["menu"])}</div>'
             )
 
         else:
 
             text_html = (
-                '<div class="result-label">Predicted Quantity</div>'
+                '<div class="result-label">Predicted quantity</div>'
                 '<div class="result-value">— kg</div>'
                 '<div class="result-empty">Fill in the form and press '
-                '<b>Predict Food Requirement</b>.</div>'
+                '<b>Predict food requirement</b>.</div>'
             )
 
         st.markdown(
@@ -767,18 +1134,17 @@ if page == "Predict Demand":
             prediction = result["prediction"]
 
             st.markdown(
-                '<div class="note-ok">✅ Based on the synthetic '
-                'training data and our trained model, the estimated '
-                f'food requirement for this meal is '
-                f'<b>{prediction:.0f} kg</b>. '
-                f'Illustrative 5% buffer: '
-                f'<b>{prediction * 1.05:.0f} kg</b> '
-                '(not validated with real data).</div>',
-                unsafe_allow_html=True
-            )
-
-            st.markdown(
-                '<div class="section-label">Input Summary</div>',
+                '<div class="stat-row">'
+                '<div class="stat"><div class="stat-label">'
+                'Predicted demand</div>'
+                f'<div class="stat-value">{prediction:.0f} kg</div></div>'
+                '<div class="stat"><div class="stat-label">'
+                'Suggested to cook (+10%)</div>'
+                f'<div class="stat-value">{prediction * 1.10:.0f} kg</div>'
+                '</div></div>'
+                '<div class="small-note">The 10% buffer comes from the '
+                'waste simulation on synthetic test data. It is not '
+                'validated with real data.</div>',
                 unsafe_allow_html=True
             )
 
@@ -787,7 +1153,7 @@ if page == "Predict Demand":
                 ("Day", result["day"]),
                 ("Meal", result["meal"]),
                 ("Menu", result["menu"]),
-                ("Residents Present", result["residents"])
+                ("Residents present", result["residents"])
             ]
 
             body = "".join(
@@ -816,50 +1182,51 @@ if page == "Predict Demand":
 
         prediction = current_result["prediction"]
 
-        st.markdown(
-            '<div class="section-label">'
-            '🍽️ Food Preparation Planning</div>',
-            unsafe_allow_html=True
-        )
+        with st.container(border=True):
 
-        planned = st.number_input(
-            "Planned food preparation (kg)",
-            min_value=0.0,
-            value=200.0,
-            step=1.0
-        )
+            st.markdown(
+                '<div class="card-title">Preparation check</div>',
+                unsafe_allow_html=True
+            )
 
-        surplus = max(
-            0.0,
-            planned - prediction
-        )
+            planned = st.number_input(
+                "Planned food preparation (kg)",
+                min_value=0.0,
+                value=200.0,
+                step=1.0
+            )
 
-        shortage = max(
-            0.0,
-            prediction - planned
-        )
+            surplus = max(
+                0.0,
+                planned - prediction
+            )
 
-        a, b, c = st.columns(3)
+            shortage = max(
+                0.0,
+                prediction - planned
+            )
 
-        a.metric(
-            "Planned Preparation",
-            f"{planned:.2f} kg"
-        )
+            a, b, c = st.columns(3)
 
-        b.metric(
-            "Potential Surplus",
-            f"{surplus:.2f} kg"
-        )
+            a.metric(
+                "Planned preparation",
+                f"{planned:.2f} kg"
+            )
 
-        c.metric(
-            "Potential Shortage",
-            f"{shortage:.2f} kg"
-        )
+            b.metric(
+                "Potential surplus",
+                f"{surplus:.2f} kg"
+            )
 
-        st.caption(
-            "Potential surplus/shortage compares planned food "
-            "with predicted demand; it is not measured food waste."
-        )
+            c.metric(
+                "Potential shortage",
+                f"{shortage:.2f} kg"
+            )
+
+            st.caption(
+                "Potential surplus/shortage compares planned food "
+                "with predicted demand; it is not measured food waste."
+            )
 
 
 # --------------------------------------------------
@@ -887,7 +1254,8 @@ elif page == "Menu Analysis":
 
     st.bar_chart(
         meal_consumption,
-        use_container_width=True
+        color=GREEN,
+        width="stretch"
     )
 
     # 2. MENU-WISE CONSUMPTION
@@ -904,7 +1272,8 @@ elif page == "Menu Analysis":
 
     st.bar_chart(
         menu_consumption,
-        use_container_width=True
+        color=GREEN,
+        width="stretch"
     )
 
     st.dataframe(
@@ -912,7 +1281,7 @@ elif page == "Menu Analysis":
             "Average Consumption (kg)",
             ascending=False
         ).round(2),
-        use_container_width=True
+        width="stretch"
     )
 
     # 3. MEAL-WISE FOOD WASTAGE
@@ -927,7 +1296,8 @@ elif page == "Menu Analysis":
 
     st.bar_chart(
         meal_wastage,
-        use_container_width=True
+        color=ORANGE,
+        width="stretch"
     )
 
     # 4. MENU-WISE FOOD WASTAGE
@@ -944,7 +1314,8 @@ elif page == "Menu Analysis":
 
     st.bar_chart(
         menu_wastage,
-        use_container_width=True
+        color=ORANGE,
+        width="stretch"
     )
 
     st.dataframe(
@@ -952,7 +1323,7 @@ elif page == "Menu Analysis":
             "Average Food Wasted (kg)",
             ascending=False
         ).round(2),
-        use_container_width=True
+        width="stretch"
     )
 
     st.info(
@@ -960,8 +1331,6 @@ elif page == "Menu Analysis":
         "synthetic data. They do not represent actual hostel "
         "measurements or future menu predictions."
     )
-
-
 
 
 # --------------------------------------------------
@@ -1020,11 +1389,13 @@ elif page == "Historical Data":
 
     st.line_chart(
         daily_summary,
-        use_container_width=True
+        color=[GREEN, ORANGE],
+        width="stretch"
     )
 
     st.caption(
-        "Daily total food consumed and food wasted across all meals."
+        "Daily total food consumed (green) and food wasted (orange) "
+        "across all meals."
     )
 
     # MEAL-WISE ANALYSIS
@@ -1041,7 +1412,8 @@ elif page == "Historical Data":
 
     st.bar_chart(
         meal_summary,
-        use_container_width=True
+        color=[GREEN, ORANGE],
+        width="stretch"
     )
 
     st.caption(
@@ -1067,7 +1439,8 @@ elif page == "Historical Data":
 
     st.bar_chart(
         monthly_summary,
-        use_container_width=True
+        color=[GREEN, ORANGE],
+        width="stretch"
     )
 
     st.caption(
@@ -1079,7 +1452,7 @@ elif page == "Historical Data":
 
     st.dataframe(
         df,
-        use_container_width=True,
+        width="stretch",
         hide_index=True
     )
 
@@ -1135,9 +1508,14 @@ elif page == "Model Performance":
     # MODEL COMPARISON TABLE
     st.markdown("### Model Comparison")
 
+    metrics_display = metrics.copy()
+    metrics_display["R2 Score"] = metrics_display["R2 Score"].map(
+        lambda v: "N/A" if pd.isna(v) else f"{v:.4f}"
+    )
+
     st.dataframe(
-        metrics,
-        use_container_width=True,
+        metrics_display,
+        width="stretch",
         hide_index=True
     )
 
@@ -1149,14 +1527,14 @@ elif page == "Model Performance":
 
     mae_chart = metrics.set_index("Model")[["MAE (kg)"]]
 
-    st.bar_chart(mae_chart)
+    st.bar_chart(mae_chart, color=GREEN)
 
     st.markdown("#### 2. Root Mean Squared Error (RMSE)")
     st.caption("Lower RMSE indicates fewer large prediction errors.")
 
     rmse_chart = metrics.set_index("Model")[["RMSE (kg)"]]
 
-    st.bar_chart(rmse_chart)
+    st.bar_chart(rmse_chart, color=GREEN)
 
     st.markdown("#### 3. R² Score Comparison")
     st.caption("Higher R² indicates a better fit to the test data.")
@@ -1167,15 +1545,17 @@ elif page == "Model Performance":
         .set_index("Model")[["R2 Score"]]
     )
 
-    st.bar_chart(r2_chart)
+    st.bar_chart(r2_chart, color=GREEN)
 
     # SELECTED MODEL
     st.markdown("### Selected Model")
 
     st.success(
         "Gradient Boosting was selected for the prototype. "
-        "It does not depend on advance booking data and "
-        "uses attendance and other available features."
+        "Random Forest (With Bookings) scored slightly better, but it "
+        "needs advance booking data, which is not available in daily "
+        "operation. Gradient Boosting uses attendance and other "
+        "available features only."
     )
 
     st.warning(
@@ -1183,6 +1563,34 @@ elif page == "Model Performance":
         "data. Real-world prediction accuracy has not yet "
         "been established."
     )
+
+    # WASTE REDUCTION SIMULATION
+    st.markdown("### Waste Reduction Simulation")
+
+    sim_table = load_simulation()
+
+    if sim_table is not None:
+
+        st.dataframe(
+            sim_table,
+            width="stretch",
+            hide_index=True
+        )
+
+        waste_strategy_chart(sim_table)
+
+        st.caption(
+            "Simulated on the held-out synthetic test period. "
+            "Current practice = food actually prepared; model rows = "
+            "model prediction plus a safety buffer. Real-world "
+            "savings need validation."
+        )
+
+    else:
+
+        st.info(
+            "Run waste_simulation.py to generate this table."
+        )
 
     # HELD-OUT RECORD TESTING
     st.markdown("### Test a Held-out Record")
@@ -1235,7 +1643,7 @@ elif page == "Model Performance":
 
             st.dataframe(
                 example[FEATURES],
-                use_container_width=True,
+                width="stretch",
                 hide_index=True
             )
 
@@ -1244,7 +1652,6 @@ elif page == "Model Performance":
         st.warning(
             "No held-out test records were found."
         )
-
 
 
 # --------------------------------------------------
