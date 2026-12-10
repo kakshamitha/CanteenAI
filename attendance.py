@@ -2,6 +2,7 @@
 import random
 import re
 import sqlite3
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -9,9 +10,9 @@ import pandas as pd
 import streamlit as st
 
 
-# --------------------------------------------------
+# ==================================================
 # CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 MAX_STUDENTS = 500
 
@@ -21,22 +22,42 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "canteen_attendance.db"
 
 
-# --------------------------------------------------
+# ==================================================
 # DATABASE CONNECTION
-# --------------------------------------------------
+# ==================================================
 
-def get_connection():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+@contextmanager
+def database():
+    """Open, commit/rollback and safely close SQLite connection."""
+
+    conn = sqlite3.connect(
+        DB_PATH,
+        timeout=30,
+        check_same_thread=False
+    )
+
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    conn.execute("PRAGMA busy_timeout = 30000")
+
+    try:
+        yield conn
+        conn.commit()
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
 
 
-# --------------------------------------------------
+# ==================================================
 # INITIALIZE DATABASE
-# --------------------------------------------------
+# ==================================================
 
 def initialize_database():
-    with get_connection() as conn:
+
+    with database() as conn:
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS students (
@@ -48,13 +69,14 @@ def initialize_database():
             CREATE TABLE IF NOT EXISTS attendance (
                 attendance_date TEXT NOT NULL,
                 student_id INTEGER NOT NULL,
-                present INTEGER NOT NULL,
+                present INTEGER NOT NULL
+                    CHECK (present IN (0, 1)),
                 PRIMARY KEY (attendance_date, student_id),
-                FOREIGN KEY (student_id) REFERENCES students(id)
+                FOREIGN KEY (student_id)
+                    REFERENCES students(id)
             )
         """)
 
-        # Automatically create students up to 500.
         current_count = conn.execute(
             "SELECT COUNT(*) FROM students"
         ).fetchone()[0]
@@ -62,18 +84,21 @@ def initialize_database():
         remaining = MAX_STUDENTS - current_count
 
         if remaining > 0:
+
             conn.executemany(
                 "INSERT INTO students DEFAULT VALUES",
                 [()] * remaining
             )
 
 
-# --------------------------------------------------
+# ==================================================
 # STUDENT FUNCTIONS
-# --------------------------------------------------
+# ==================================================
 
 def get_students():
-    with get_connection() as conn:
+
+    with database() as conn:
+
         rows = conn.execute(
             "SELECT id FROM students ORDER BY id"
         ).fetchall()
@@ -82,7 +107,9 @@ def get_students():
 
 
 def get_total_students():
-    with get_connection() as conn:
+
+    with database() as conn:
+
         result = conn.execute(
             "SELECT COUNT(*) FROM students"
         ).fetchone()
@@ -91,19 +118,21 @@ def get_total_students():
 
 
 def register_students(number):
-    """Register additional students, without exceeding 500."""
 
     initialize_database()
 
-    with get_connection() as conn:
+    with database() as conn:
+
         current_count = conn.execute(
             "SELECT COUNT(*) FROM students"
         ).fetchone()[0]
 
         remaining = MAX_STUDENTS - current_count
+
         number = min(int(number), remaining)
 
         if number > 0:
+
             conn.executemany(
                 "INSERT INTO students DEFAULT VALUES",
                 [()] * number
@@ -113,12 +142,16 @@ def register_students(number):
 
 
 def parse_student_id(value):
-    """Convert S001 or 1 into the numeric student ID."""
+    """Accept S001, s001 or 1."""
 
     if value is None:
         return None
 
-    match = re.search(r"(\d+)", str(value).strip())
+    match = re.fullmatch(
+        r"S?(\d+)",
+        str(value).strip(),
+        flags=re.IGNORECASE
+    )
 
     if not match:
         return None
@@ -132,36 +165,21 @@ def parse_student_id(value):
 
 
 def get_student_label(student_id):
+
     return f"S{int(student_id):03d}"
 
 
-# --------------------------------------------------
+# ==================================================
 # ATTENDANCE FUNCTIONS
-# --------------------------------------------------
-
-def get_present_count(selected_date):
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    with get_connection() as conn:
-        result = conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM attendance
-            WHERE attendance_date = ?
-            AND present = 1
-            """,
-            (str(selected_date),)
-        ).fetchone()
-
-    return result[0]
-
+# ==================================================
 
 def get_attendance(selected_date):
+
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
 
-    with get_connection() as conn:
+    with database() as conn:
+
         rows = conn.execute(
             """
             SELECT student_id, present
@@ -178,16 +196,48 @@ def get_attendance(selected_date):
     }
 
 
-def set_status(student_id, selected_date, present):
+def get_present_count(selected_date):
+
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
+
+    with database() as conn:
+
+        result = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM attendance
+            WHERE attendance_date = ?
+            AND present = 1
+            """,
+            (str(selected_date),)
+        ).fetchone()
+
+    return result[0]
+
+
+def set_status(student_id, selected_date, present):
+    """Save one student's attendance."""
 
     student_id = parse_student_id(student_id)
 
     if student_id is None:
         return
 
-    with get_connection() as conn:
+    if isinstance(selected_date, date):
+        selected_date = selected_date.isoformat()
+
+    with database() as conn:
+
+        # Confirm the student is registered.
+        registered = conn.execute(
+            "SELECT 1 FROM students WHERE id = ?",
+            (student_id,)
+        ).fetchone()
+
+        if registered is None:
+            return
+
         conn.execute(
             """
             INSERT INTO attendance (
@@ -196,6 +246,7 @@ def set_status(student_id, selected_date, present):
                 present
             )
             VALUES (?, ?, ?)
+
             ON CONFLICT(attendance_date, student_id)
             DO UPDATE SET present = excluded.present
             """,
@@ -208,12 +259,15 @@ def set_status(student_id, selected_date, present):
 
 
 def set_all_status(selected_date, present):
+    """Mark all registered students Present or Absent."""
+
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
 
     students = get_students()
 
-    with get_connection() as conn:
+    with database() as conn:
+
         conn.executemany(
             """
             INSERT INTO attendance (
@@ -222,22 +276,33 @@ def set_all_status(selected_date, present):
                 present
             )
             VALUES (?, ?, ?)
+
             ON CONFLICT(attendance_date, student_id)
             DO UPDATE SET present = excluded.present
             """,
             [
-                (str(selected_date), student_id, int(bool(present)))
+                (
+                    str(selected_date),
+                    student_id,
+                    int(bool(present))
+                )
                 for student_id in students
             ]
         )
 
 
 def mark_students_present(student_ids, selected_date):
+
     for student_id in student_ids:
+
         parsed_id = parse_student_id(student_id)
 
         if parsed_id is not None:
-            set_status(parsed_id, selected_date, True)
+            set_status(
+                parsed_id,
+                selected_date,
+                True
+            )
 
 
 def ensure_rows(selected_date):
@@ -248,7 +313,8 @@ def ensure_rows(selected_date):
 
     students = get_students()
 
-    with get_connection() as conn:
+    with database() as conn:
+
         conn.executemany(
             """
             INSERT OR IGNORE INTO attendance (
@@ -265,9 +331,9 @@ def ensure_rows(selected_date):
         )
 
 
-# --------------------------------------------------
-# MAIN ATTENDANCE PAGE
-# --------------------------------------------------
+# ==================================================
+# ATTENDANCE PAGE
+# ==================================================
 
 def render_attendance_page():
 
@@ -288,6 +354,7 @@ def render_attendance_page():
     st.subheader("Register Students")
 
     total_students = get_total_students()
+
     remaining = MAX_STUDENTS - total_students
 
     col1, col2 = st.columns(2)
@@ -315,7 +382,10 @@ def render_attendance_page():
             key="register_number"
         )
 
-        if st.button("Register Students", key="register_button"):
+        if st.button(
+            "Register Students",
+            key="register_button"
+        ):
 
             added = register_students(number_to_register)
 
@@ -326,6 +396,7 @@ def render_attendance_page():
             st.rerun()
 
     else:
+
         st.info(
             "All 500 anonymous student IDs have been registered."
         )
@@ -348,6 +419,7 @@ def render_attendance_page():
 
     students = get_students()
 
+    # Load attendance AFTER any button callback has run.
     attendance = get_attendance(selected_date_string)
 
     # ----------------------------------------------
@@ -355,11 +427,13 @@ def render_attendance_page():
     # ----------------------------------------------
 
     present_count = sum(
-        1 for value in attendance.values() if value
+        1 for value in attendance.values()
+        if value
     )
 
     absent_count = sum(
-        1 for value in attendance.values() if not value
+        1 for value in attendance.values()
+        if not value
     )
 
     not_marked = len(students) - len(attendance)
@@ -380,8 +454,7 @@ def render_attendance_page():
     st.subheader("Option 1: ID check-in (type or scan)")
 
     st.caption(
-        "A barcode/QR scanner can type the student ID into "
-        "this box and press Enter. Attendance is saved instantly."
+        "Enter or scan a student ID and press Mark Present."
     )
 
     with st.form("id_checkin_form"):
@@ -401,7 +474,9 @@ def render_attendance_page():
 
         if student_id is None or student_id not in students:
 
-            st.error("Invalid student ID. Use an ID between S001 and S500.")
+            st.error(
+                "Invalid student ID. Use an ID between S001 and S500."
+            )
 
         else:
 
@@ -427,7 +502,7 @@ def render_attendance_page():
 
     st.caption(
         "Upload a CSV containing a student_id column. "
-        "You can optionally include a present column."
+        "You can optionally include a present or status column."
     )
 
     uploaded_file = st.file_uploader(
@@ -439,6 +514,7 @@ def render_attendance_page():
     if uploaded_file is not None:
 
         try:
+
             uploaded_df = pd.read_csv(uploaded_file)
 
             uploaded_df.columns = [
@@ -447,6 +523,7 @@ def render_attendance_page():
             ]
 
             if "student_id" not in uploaded_df.columns:
+
                 st.error(
                     "Your CSV must contain a student_id column."
                 )
@@ -486,11 +563,8 @@ def render_attendance_page():
                             ).strip().lower()
 
                             is_present = value in [
-                                "1",
-                                "true",
-                                "yes",
-                                "present",
-                                "p"
+                                "1", "true", "yes",
+                                "present", "p"
                             ]
 
                         elif "status" in uploaded_df.columns:
@@ -500,14 +574,12 @@ def render_attendance_page():
                             ).strip().lower()
 
                             is_present = value in [
-                                "present",
-                                "p",
-                                "yes",
-                                "true",
-                                "1"
+                                "present", "p", "yes",
+                                "true", "1"
                             ]
 
                         else:
+
                             is_present = True
 
                         set_status(
@@ -523,6 +595,7 @@ def render_attendance_page():
                     )
 
                     if invalid:
+
                         st.warning(
                             f"{invalid} invalid student IDs were skipped."
                         )
@@ -530,7 +603,10 @@ def render_attendance_page():
                     st.rerun()
 
         except Exception as error:
-            st.error(f"Could not read CSV: {error}")
+
+            st.error(
+                f"Could not read CSV: {error}"
+            )
 
     st.divider()
 
@@ -618,7 +694,8 @@ def render_attendance_page():
         key="attendance_page"
     )
 
-    start_index = (page_number - 1) * page_size
+    start_index = (int(page_number) - 1) * page_size
+
     end_index = start_index + page_size
 
     page_students = filtered_students[
@@ -631,6 +708,9 @@ def render_attendance_page():
         f"of {len(filtered_students)} students."
     )
 
+    # Each button uses a callback.
+    # Streamlit runs the callback before rerunning this page.
+
     for student_id in page_students:
 
         label = get_student_label(student_id)
@@ -640,46 +720,48 @@ def render_attendance_page():
         col1, col2, col3 = st.columns([2, 1, 1])
 
         with col1:
+
             st.write(f"**{label}**")
 
             if current_status is True:
+
                 st.caption("Current status: Present")
+
             elif current_status is False:
+
                 st.caption("Current status: Absent")
+
             else:
+
                 st.caption("Current status: Not marked")
 
         with col2:
 
-            if st.button(
+            st.button(
                 "Present",
                 key=f"present_{selected_date_string}_{student_id}",
-                width="stretch"
-            ):
-
-                set_status(
+                width="stretch",
+                on_click=set_status,
+                args=(
                     student_id,
                     selected_date_string,
                     True
                 )
-
-                st.rerun()
+            )
 
         with col3:
 
-            if st.button(
+            st.button(
                 "Absent",
                 key=f"absent_{selected_date_string}_{student_id}",
-                width="stretch"
-            ):
-
-                set_status(
+                width="stretch",
+                on_click=set_status,
+                args=(
                     student_id,
                     selected_date_string,
                     False
                 )
-
-                st.rerun()
+            )
 
     st.divider()
 
