@@ -654,12 +654,20 @@ def render_attendance_page():
     # OPTION 4: INDIVIDUAL PRESENT / ABSENT
     # ----------------------------------------------
 
+    
+
+
+    # ----------------------------------------------
+    # OPTION 4: TAP PRESENT OR ABSENT
+    # ----------------------------------------------
+
     st.subheader("Option 4: Tap Present or Absent")
 
     st.caption(
         "Each tap is saved immediately. No Save button needed."
     )
 
+    # Search students
     search = st.text_input(
         "Search Student ID",
         placeholder="Search S001, S002...",
@@ -675,9 +683,10 @@ def render_attendance_page():
         filtered_students = [
             student_id
             for student_id in students
-            if search in get_student_label(student_id)
+            if search in get_student_label(student_id).upper()
         ]
 
+    # Pagination
     page_size = 25
 
     total_pages = max(
@@ -695,7 +704,6 @@ def render_attendance_page():
     )
 
     start_index = (int(page_number) - 1) * page_size
-
     end_index = start_index + page_size
 
     page_students = filtered_students[
@@ -708,8 +716,9 @@ def render_attendance_page():
         f"of {len(filtered_students)} students."
     )
 
-    # Each button uses a callback.
-    # Streamlit runs the callback before rerunning this page.
+    # ----------------------------------------------
+    # STUDENT ATTENDANCE BUTTONS
+    # ----------------------------------------------
 
     for student_id in page_students:
 
@@ -719,27 +728,61 @@ def render_attendance_page():
 
         col1, col2, col3 = st.columns([2, 1, 1])
 
+        # Unique button keys
+        present_key = f"present_{selected_date_string}_{student_id}"
+        absent_key = f"absent_{selected_date_string}_{student_id}"
+
+        # Button colours
+        st.html(
+            f"""
+            <style>
+            .st-key-{present_key} button {{
+                background-color: {
+                    "#28a745" if current_status is True else "transparent"
+                };
+                color: {
+                    "white" if current_status is True else "inherit"
+                };
+                border: 1px solid {
+                    "#28a745" if current_status is True else "#cccccc"
+                };
+            }}
+
+            .st-key-{absent_key} button {{
+                background-color: {
+                    "#dc3545" if current_status is False else "transparent"
+                };
+                color: {
+                    "white" if current_status is False else "inherit"
+                };
+                border: 1px solid {
+                    "#dc3545" if current_status is False else "#cccccc"
+                };
+            }}
+            </style>
+            """
+        )
+
+        # Student details
         with col1:
 
             st.write(f"**{label}**")
 
             if current_status is True:
-
                 st.caption("Current status: Present")
 
             elif current_status is False:
-
                 st.caption("Current status: Absent")
 
             else:
-
                 st.caption("Current status: Not marked")
 
+        # Present button
         with col2:
 
             st.button(
                 "Present",
-                key=f"present_{selected_date_string}_{student_id}",
+                key=present_key,
                 width="stretch",
                 on_click=set_status,
                 args=(
@@ -749,11 +792,12 @@ def render_attendance_page():
                 )
             )
 
+        # Absent button
         with col3:
 
             st.button(
                 "Absent",
-                key=f"absent_{selected_date_string}_{student_id}",
+                key=absent_key,
                 width="stretch",
                 on_click=set_status,
                 args=(
@@ -766,7 +810,7 @@ def render_attendance_page():
     st.divider()
 
     # ----------------------------------------------
-    # FINAL SUMMARY
+    # ATTENDANCE SUMMARY
     # ----------------------------------------------
 
     latest_present = get_present_count(
