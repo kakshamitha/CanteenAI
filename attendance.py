@@ -31,7 +31,7 @@ def database():
     """Open, commit/rollback and safely close SQLite connection."""
 
     conn = sqlite3.connect(
-        DB_PATH,
+        str(DB_PATH),
         timeout=30,
         check_same_thread=False
     )
@@ -56,6 +56,7 @@ def database():
 # ==================================================
 
 def initialize_database():
+    """Create database tables and ensure student IDs exist."""
 
     with database() as conn:
 
@@ -84,7 +85,6 @@ def initialize_database():
         remaining = MAX_STUDENTS - current_count
 
         if remaining > 0:
-
             conn.executemany(
                 "INSERT INTO students DEFAULT VALUES",
                 [()] * remaining
@@ -92,10 +92,35 @@ def initialize_database():
 
 
 # ==================================================
+# GET SAVED ATTENDANCE DATES
+# ==================================================
+
+def get_attendance_dates():
+    """Return all dates for which attendance has been saved."""
+
+    initialize_database()
+
+    with database() as conn:
+
+        attendance_dates = pd.read_sql_query(
+            """
+            SELECT DISTINCT attendance_date
+            FROM attendance
+            ORDER BY attendance_date DESC
+            """,
+            conn
+        )
+
+    return attendance_dates
+
+
+# ==================================================
 # STUDENT FUNCTIONS
 # ==================================================
 
 def get_students():
+
+    initialize_database()
 
     with database() as conn:
 
@@ -107,6 +132,8 @@ def get_students():
 
 
 def get_total_students():
+
+    initialize_database()
 
     with database() as conn:
 
@@ -175,6 +202,8 @@ def get_student_label(student_id):
 
 def get_attendance(selected_date):
 
+    initialize_database()
+
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
 
@@ -198,6 +227,8 @@ def get_attendance(selected_date):
 
 def get_present_count(selected_date):
 
+    initialize_database()
+
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
 
@@ -219,6 +250,8 @@ def get_present_count(selected_date):
 def set_status(student_id, selected_date, present):
     """Save one student's attendance."""
 
+    initialize_database()
+
     student_id = parse_student_id(student_id)
 
     if student_id is None:
@@ -229,7 +262,6 @@ def set_status(student_id, selected_date, present):
 
     with database() as conn:
 
-        # Confirm the student is registered.
         registered = conn.execute(
             "SELECT 1 FROM students WHERE id = ?",
             (student_id,)
@@ -260,6 +292,8 @@ def set_status(student_id, selected_date, present):
 
 def set_all_status(selected_date, present):
     """Mark all registered students Present or Absent."""
+
+    initialize_database()
 
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
@@ -307,6 +341,8 @@ def mark_students_present(student_ids, selected_date):
 
 def ensure_rows(selected_date):
     """Create absent records for students not yet marked."""
+
+    initialize_database()
 
     if isinstance(selected_date, date):
         selected_date = selected_date.isoformat()
@@ -419,7 +455,6 @@ def render_attendance_page():
 
     students = get_students()
 
-    # Load attendance AFTER any button callback has run.
     attendance = get_attendance(selected_date_string)
 
     # ----------------------------------------------
@@ -651,13 +686,6 @@ def render_attendance_page():
     st.divider()
 
     # ----------------------------------------------
-    # OPTION 4: INDIVIDUAL PRESENT / ABSENT
-    # ----------------------------------------------
-
-    
-
-
-    # ----------------------------------------------
     # OPTION 4: TAP PRESENT OR ABSENT
     # ----------------------------------------------
 
@@ -728,7 +756,6 @@ def render_attendance_page():
 
         col1, col2, col3 = st.columns([2, 1, 1])
 
-        # Unique button keys
         present_key = f"present_{selected_date_string}_{student_id}"
         absent_key = f"absent_{selected_date_string}_{student_id}"
 
@@ -810,7 +837,7 @@ def render_attendance_page():
     st.divider()
 
     # ----------------------------------------------
-    # ATTENDANCE SUMMARY
+    # FINAL ATTENDANCE SUMMARY
     # ----------------------------------------------
 
     latest_present = get_present_count(

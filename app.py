@@ -1,6 +1,6 @@
+
 import base64
 import html
-import sqlite3
 from pathlib import Path
 
 import altair as alt
@@ -8,7 +8,11 @@ import joblib
 import pandas as pd
 import streamlit as st
 
-from attendance import render_attendance_page, get_present_count
+from attendance import (
+    render_attendance_page,
+    get_present_count,
+    get_attendance_dates
+)
 
 
 # --------------------------------------------------
@@ -42,7 +46,6 @@ MEAL_IMAGES = {
     "Dinner": "dinner.jpg"
 }
 
-# Feature order matches the trained Gradient Boosting model.
 FEATURES = [
     "meal_category",
     "menu_name",
@@ -68,11 +71,9 @@ DAYS = [
     "Sunday"
 ]
 
-# Chart colours used across the app
 GREEN = "#1f6b4e"
 ORANGE = "#c0662f"
 
-# Model results shown on the dashboard
 SELECTED_MODEL_R2 = 0.9653
 SELECTED_MODEL_MAE = 7.41
 
@@ -133,8 +134,6 @@ st.markdown("""
         max-width: 1400px;
     }
 
-    /* Sidebar */
-
     [data-testid="stSidebar"] {
         background: #ffffff;
         border-right: 1px solid var(--line);
@@ -181,8 +180,6 @@ st.markdown("""
         color: var(--accent-dark);
     }
 
-    /* Text blocks */
-
     .muted {
         color: var(--muted);
         font-size: 1rem;
@@ -214,8 +211,6 @@ st.markdown("""
         color: var(--ink);
         margin: 1.4rem 0 .4rem;
     }
-
-    /* Boxes and inputs */
 
     [data-testid="stVerticalBlockBorderWrapper"] {
         border-color: var(--line);
@@ -274,8 +269,6 @@ st.markdown("""
         color: #fff;
     }
 
-    /* Small stat blocks */
-
     .stat-row {
         display: flex;
         gap: .8rem;
@@ -301,8 +294,6 @@ st.markdown("""
         color: var(--ink);
         line-height: 1.25;
     }
-
-    /* Prediction result */
 
     .result-card {
         display: flex;
@@ -356,8 +347,6 @@ st.markdown("""
         margin-bottom: 1rem;
     }
 
-    /* Input summary */
-
     .summary {
         width: 100%;
         border-collapse: collapse;
@@ -395,6 +384,7 @@ st.markdown("""
 
 @st.cache_resource
 def load_model():
+
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
             f"Model file not found: {MODEL_PATH}"
@@ -405,6 +395,7 @@ def load_model():
 
 @st.cache_data
 def load_data():
+
     if not DATA_PATH.exists():
         raise FileNotFoundError(
             f"Dataset not found: {DATA_PATH}"
@@ -423,7 +414,6 @@ def load_simulation():
 
 
 def style_chart(chart):
-    """Apply a calm, consistent look to an Altair chart."""
 
     return (
         chart
@@ -440,7 +430,6 @@ def style_chart(chart):
 
 
 def waste_strategy_chart(sim):
-    """Grouped bar chart: waste % and shortage % for each strategy."""
 
     long = sim.melt(
         id_vars="Strategy",
@@ -475,7 +464,10 @@ def waste_strategy_chart(sim):
                         domain=["Waste %", "Shortage rate %"],
                         range=[GREEN, ORANGE]
                     ),
-                    legend=alt.Legend(orientation="top", title=None)
+                    legend=alt.Legend(
+                        orientation="top",
+                        title=None
+                    )
                 ),
                 tooltip=[
                     "Strategy",
@@ -486,18 +478,24 @@ def waste_strategy_chart(sim):
             .properties(height=340)
         )
 
-        st.altair_chart(style_chart(chart), width="stretch")
+        st.altair_chart(
+            style_chart(chart),
+            width="stretch"
+        )
 
     except Exception:
 
         st.bar_chart(
-            sim.set_index("Strategy")[["Waste %", "Shortage rate %"]],
+            sim.set_index("Strategy")[
+                ["Waste %", "Shortage rate %"]
+            ],
             color=[GREEN, ORANGE],
             width="stretch"
         )
 
 
 def go_to(page_name):
+
     st.session_state.active_page = page_name
     st.rerun()
 
@@ -572,34 +570,50 @@ if page == "Dashboard":
         unsafe_allow_html=True
     )
 
-    # ----------------------------------------------
-    # KEY NUMBERS
-    # ----------------------------------------------
-
     sim = load_simulation()
 
     hist = df.copy()
-    hist["date"] = pd.to_datetime(hist["date"], errors="coerce")
+
+    hist["date"] = pd.to_datetime(
+        hist["date"],
+        errors="coerce"
+    )
+
     hist = hist.dropna(subset=["date"])
 
     avg_waste = hist["waste_percentage"].mean()
 
-    # Latest saved attendance from SQLite
+    # ----------------------------------------------
+    # LATEST SAVED ATTENDANCE
+    # ----------------------------------------------
+
     latest_attendance = None
     latest_date = None
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
-            row = conn.execute(
-                "SELECT MAX(attendance_date) FROM attendance"
-            ).fetchone()
 
-        if row and row[0]:
-            latest_date = pd.to_datetime(row[0]).date()
-            latest_attendance = get_present_count(latest_date)
+        attendance_dates = get_attendance_dates()
 
-    except Exception:
-        pass
+        if not attendance_dates.empty:
+
+            available_dates = pd.to_datetime(
+                attendance_dates["attendance_date"],
+                errors="coerce"
+            ).dropna()
+
+            if not available_dates.empty:
+
+                latest_date = available_dates.max().date()
+
+                latest_attendance = get_present_count(
+                    latest_date
+                )
+
+    except Exception as exc:
+
+        st.warning(
+            f"Could not retrieve latest attendance: {exc}"
+        )
 
     k1, k2, k3, k4 = st.columns(4)
 
@@ -609,15 +623,21 @@ if page == "Dashboard":
         help="Average share of prepared food that was wasted in the dataset."
     )
 
-    # Waste with the model plus a 10% buffer, from the simulation
     model_row = None
     current_row = None
 
     if sim is not None:
-        match_model = sim[sim["Strategy"] == "Model + 10% buffer"]
-        match_current = sim[sim["Strategy"] == "Current practice"]
+
+        match_model = sim[
+            sim["Strategy"] == "Model + 10% buffer"
+        ]
+
+        match_current = sim[
+            sim["Strategy"] == "Current practice"
+        ]
 
         if not match_model.empty and not match_current.empty:
+
             model_row = match_model.iloc[0]
             current_row = match_current.iloc[0]
 
@@ -655,7 +675,10 @@ if page == "Dashboard":
 
     else:
 
-        k4.metric("Latest attendance", "—")
+        k4.metric(
+            "Latest attendance",
+            "—"
+        )
 
     # ----------------------------------------------
     # TREND AND MEAL CHARTS
@@ -672,8 +695,9 @@ if page == "Dashboard":
 
         monthly = (
             hist
-            .groupby(hist["date"].dt.to_period("M").dt.to_timestamp())
-            ["waste_percentage"]
+            .groupby(
+                hist["date"].dt.to_period("M").dt.to_timestamp()
+            )["waste_percentage"]
             .mean()
             .reset_index()
         )
@@ -693,7 +717,11 @@ if page == "Dashboard":
                 x=alt.X("date:T", title=None),
                 y=alt.Y("waste_percentage:Q", title="Waste (%)"),
                 tooltip=[
-                    alt.Tooltip("date:T", title="Month", format="%b %Y"),
+                    alt.Tooltip(
+                        "date:T",
+                        title="Month",
+                        format="%b %Y"
+                    ),
                     alt.Tooltip(
                         "waste_percentage:Q",
                         title="Waste %",
@@ -704,7 +732,10 @@ if page == "Dashboard":
             .properties(height=300)
         )
 
-        st.altair_chart(style_chart(trend), width="stretch")
+        st.altair_chart(
+            style_chart(trend),
+            width="stretch"
+        )
 
     with right:
 
@@ -734,9 +765,15 @@ if page == "Dashboard":
                     axis=alt.Axis(labelAngle=0),
                     title=None
                 ),
-                y=alt.Y("waste_percentage:Q", title="Waste (%)"),
+                y=alt.Y(
+                    "waste_percentage:Q",
+                    title="Waste (%)"
+                ),
                 tooltip=[
-                    alt.Tooltip("meal_category:N", title="Meal"),
+                    alt.Tooltip(
+                        "meal_category:N",
+                        title="Meal"
+                    ),
                     alt.Tooltip(
                         "waste_percentage:Q",
                         title="Waste %",
@@ -747,7 +784,10 @@ if page == "Dashboard":
             .properties(height=300)
         )
 
-        st.altair_chart(style_chart(meal_chart), width="stretch")
+        st.altair_chart(
+            style_chart(meal_chart),
+            width="stretch"
+        )
 
     # ----------------------------------------------
     # WASTE REDUCTION RESULT
@@ -770,7 +810,9 @@ if page == "Dashboard":
 
     else:
 
-        st.info("Run waste_simulation.py to show this chart.")
+        st.info(
+            "Run waste_simulation.py to show this chart."
+        )
 
     # ----------------------------------------------
     # QUICK ACTIONS
@@ -864,35 +906,36 @@ elif page == "Predict Demand":
             )
 
             if not menus:
-                st.error(f"No menu data available for {meal}.")
+
+                st.error(
+                    f"No menu data available for {meal}."
+                )
+
                 st.stop()
 
-            # Retrieve saved attendance dates from SQLite.
-            if not DB_PATH.exists():
-                st.error("Attendance database not found.")
-                st.stop()
+            # --------------------------------------
+            # FIXED: GET ATTENDANCE DATES
+            # --------------------------------------
 
             try:
-                with sqlite3.connect(DB_PATH) as conn:
 
-                    attendance_dates = pd.read_sql_query(
-                        """
-                        SELECT DISTINCT attendance_date
-                        FROM attendance
-                        ORDER BY attendance_date DESC
-                        """,
-                        conn
-                    )
+                attendance_dates = get_attendance_dates()
 
-            except sqlite3.Error as exc:
-                st.error(f"Could not retrieve attendance dates: {exc}")
+            except Exception as exc:
+
+                st.error(
+                    f"Could not retrieve attendance dates: {exc}"
+                )
+
                 st.stop()
 
             if attendance_dates.empty:
+
                 st.warning(
                     "No saved attendance records found. "
                     "Please mark and save attendance first."
                 )
+
                 st.stop()
 
             available_dates = pd.to_datetime(
@@ -901,7 +944,11 @@ elif page == "Predict Demand":
             ).dropna().dt.date.tolist()
 
             if not available_dates:
-                st.warning("No valid attendance dates found.")
+
+                st.warning(
+                    "No valid attendance dates found."
+                )
+
                 st.stop()
 
             date = st.selectbox(
@@ -910,23 +957,40 @@ elif page == "Predict Demand":
                 format_func=lambda d: d.strftime("%d %B %Y")
             )
 
-            # Retrieve actual present count from SQLite.
-            residents = get_present_count(date)
+            # --------------------------------------
+            # GET PRESENT COUNT
+            # --------------------------------------
+
+            try:
+
+                residents = get_present_count(date)
+
+            except Exception as exc:
+
+                st.error(
+                    f"Could not retrieve attendance count: {exc}"
+                )
+
+                st.stop()
 
             if residents is None:
+
                 st.error(
                     "Attendance has not been saved for this date."
                 )
+
                 st.stop()
 
-            # Warn when attendance is far below the training range.
-            min_train = int(df["residents_present"].quantile(0.05))
+            min_train = int(
+                df["residents_present"].quantile(0.05)
+            )
 
             if residents < min_train:
+
                 st.warning(
-                    f"Attendance ({residents}) is far below the training "
-                    f"range (typically {min_train}+). The prediction may "
-                    "be unreliable."
+                    f"Attendance ({residents}) is far below the "
+                    f"training range (typically {min_train}+). "
+                    "The prediction may be unreliable."
                 )
 
             day = date.strftime("%A")
@@ -1036,7 +1100,9 @@ elif page == "Predict Demand":
 
                     prediction = max(
                         0.0,
-                        float(model.predict(row[FEATURES])[0])
+                        float(
+                            model.predict(row[FEATURES])[0]
+                        )
                     )
 
                     st.session_state["last_prediction"] = {
@@ -1056,7 +1122,9 @@ elif page == "Predict Demand":
 
                 except Exception as exc:
 
-                    st.error(f"Prediction failed: {exc}")
+                    st.error(
+                        f"Prediction failed: {exc}"
+                    )
 
     # ----------------------------------------------
     # RIGHT: PREDICTION RESULT
@@ -1064,15 +1132,17 @@ elif page == "Predict Demand":
 
     with right:
 
-        result = st.session_state.get("last_prediction")
+        result = st.session_state.get(
+            "last_prediction"
+        )
 
-        # Do not display outdated results.
         if result and (
             result["meal"] != meal
             or result["menu"] != menu
             or result["date"] != str(date)
             or result["residents"] != residents
         ):
+
             result = None
 
         image_path = IMAGE_DIR / MEAL_IMAGES[meal]
@@ -1098,7 +1168,8 @@ elif page == "Predict Demand":
             text_html = (
                 '<div class="result-label">Predicted quantity</div>'
                 f'<div class="result-value">{result["prediction"]:.0f} kg</div>'
-                f'<div class="result-sub">for {html.escape(result["meal"].lower())}'
+                f'<div class="result-sub">for '
+                f'{html.escape(result["meal"].lower())}'
                 f' · {html.escape(result["menu"])}</div>'
             )
 
@@ -1171,7 +1242,9 @@ elif page == "Predict Demand":
     # FOOD PREPARATION PLANNING
     # ----------------------------------------------
 
-    current_result = st.session_state.get("last_prediction")
+    current_result = st.session_state.get(
+        "last_prediction"
+    )
 
     if current_result and (
         current_result["meal"] == meal
@@ -1242,8 +1315,9 @@ elif page == "Menu Analysis":
         "not dish-level forecasts."
     )
 
-    # 1. MEAL-WISE CONSUMPTION
-    st.markdown("### 1. Average Food Consumption by Meal")
+    st.markdown(
+        "### 1. Average Food Consumption by Meal"
+    )
 
     meal_consumption = (
         df.groupby("meal_category")["food_consumed_kg"]
@@ -1258,8 +1332,9 @@ elif page == "Menu Analysis":
         width="stretch"
     )
 
-    # 2. MENU-WISE CONSUMPTION
-    st.markdown("### 2. Top 10 Menus by Average Consumption")
+    st.markdown(
+        "### 2. Top 10 Menus by Average Consumption"
+    )
 
     menu_consumption = (
         df.groupby("menu_name")["food_consumed_kg"]
@@ -1284,8 +1359,9 @@ elif page == "Menu Analysis":
         width="stretch"
     )
 
-    # 3. MEAL-WISE FOOD WASTAGE
-    st.markdown("### 3. Average Food Wastage by Meal")
+    st.markdown(
+        "### 3. Average Food Wastage by Meal"
+    )
 
     meal_wastage = (
         df.groupby("meal_category")["food_wasted_kg"]
@@ -1300,8 +1376,9 @@ elif page == "Menu Analysis":
         width="stretch"
     )
 
-    # 4. MENU-WISE FOOD WASTAGE
-    st.markdown("### 4. Top 10 Menus by Average Food Wastage")
+    st.markdown(
+        "### 4. Top 10 Menus by Average Food Wastage"
+    )
 
     menu_wastage = (
         df.groupby("menu_name")["food_wasted_kg"]
@@ -1346,7 +1423,6 @@ elif page == "Historical Data":
         "using synthetic hostel records."
     )
 
-    # PREPARE HISTORICAL DATA
     historical = df.copy()
 
     historical["date"] = pd.to_datetime(
@@ -1360,11 +1436,19 @@ elif page == "Historical Data":
 
     historical = historical.sort_values("date")
 
-    # SUMMARY METRICS
     total_records = len(historical)
-    total_consumed = historical["food_consumed_kg"].sum()
-    total_wasted = historical["food_wasted_kg"].sum()
-    average_waste = historical["waste_percentage"].mean()
+
+    total_consumed = historical[
+        "food_consumed_kg"
+    ].sum()
+
+    total_wasted = historical[
+        "food_wasted_kg"
+    ].sum()
+
+    average_waste = historical[
+        "waste_percentage"
+    ].mean()
 
     st.markdown("### Historical Summary")
 
@@ -1375,8 +1459,9 @@ elif page == "Historical Data":
     c3.metric("Food Wasted", f"{total_wasted:,.2f} kg")
     c4.metric("Average Waste", f"{average_waste:.2f}%")
 
-    # DAILY FOOD CONSUMPTION AND WASTE
-    st.markdown("### 1. Daily Food Consumption and Waste")
+    st.markdown(
+        "### 1. Daily Food Consumption and Waste"
+    )
 
     daily_summary = (
         historical
@@ -1398,8 +1483,9 @@ elif page == "Historical Data":
         "across all meals."
     )
 
-    # MEAL-WISE ANALYSIS
-    st.markdown("### 2. Meal-wise Food Consumption")
+    st.markdown(
+        "### 2. Meal-wise Food Consumption"
+    )
 
     meal_summary = (
         historical
@@ -1421,8 +1507,9 @@ elif page == "Historical Data":
         "across Breakfast, Lunch and Dinner."
     )
 
-    # MONTHLY ANALYSIS
-    st.markdown("### 3. Monthly Food Consumption Trend")
+    st.markdown(
+        "### 3. Monthly Food Consumption Trend"
+    )
 
     historical["month_year"] = (
         historical["date"].dt.to_period("M").astype(str)
@@ -1447,7 +1534,6 @@ elif page == "Historical Data":
         "Monthly comparison of food consumed and food wasted."
     )
 
-    # HISTORICAL RECORDS TABLE
     st.markdown("### Historical Records")
 
     st.dataframe(
@@ -1471,6 +1557,7 @@ elif page == "Model Performance":
     )
 
     metrics = pd.DataFrame({
+
         "Model": [
             "Baseline",
             "Random Forest (With Bookings)",
@@ -1479,6 +1566,7 @@ elif page == "Model Performance":
             "Linear Regression",
             "Decision Tree"
         ],
+
         "MAE (kg)": [
             26.31,
             6.954,
@@ -1487,6 +1575,7 @@ elif page == "Model Performance":
             9.444,
             9.656
         ],
+
         "RMSE (kg)": [
             37.12,
             9.178,
@@ -1495,6 +1584,7 @@ elif page == "Model Performance":
             12.321,
             12.634
         ],
+
         "R2 Score": [
             None,
             0.9687,
@@ -1503,14 +1593,17 @@ elif page == "Model Performance":
             0.9435,
             0.9406
         ]
+
     })
 
-    # MODEL COMPARISON TABLE
     st.markdown("### Model Comparison")
 
     metrics_display = metrics.copy()
-    metrics_display["R2 Score"] = metrics_display["R2 Score"].map(
-        lambda v: "N/A" if pd.isna(v) else f"{v:.4f}"
+
+    metrics_display["R2 Score"] = (
+        metrics_display["R2 Score"].map(
+            lambda v: "N/A" if pd.isna(v) else f"{v:.4f}"
+        )
     )
 
     st.dataframe(
@@ -1519,25 +1612,39 @@ elif page == "Model Performance":
         hide_index=True
     )
 
-    # VISUAL MODEL COMPARISON
     st.markdown("### Visual Model Comparison")
 
     st.markdown("#### 1. Mean Absolute Error (MAE)")
-    st.caption("Lower MAE indicates better prediction accuracy.")
+
+    st.caption(
+        "Lower MAE indicates better prediction accuracy."
+    )
 
     mae_chart = metrics.set_index("Model")[["MAE (kg)"]]
 
-    st.bar_chart(mae_chart, color=GREEN)
+    st.bar_chart(
+        mae_chart,
+        color=GREEN
+    )
 
     st.markdown("#### 2. Root Mean Squared Error (RMSE)")
-    st.caption("Lower RMSE indicates fewer large prediction errors.")
+
+    st.caption(
+        "Lower RMSE indicates fewer large prediction errors."
+    )
 
     rmse_chart = metrics.set_index("Model")[["RMSE (kg)"]]
 
-    st.bar_chart(rmse_chart, color=GREEN)
+    st.bar_chart(
+        rmse_chart,
+        color=GREEN
+    )
 
     st.markdown("#### 3. R² Score Comparison")
-    st.caption("Higher R² indicates a better fit to the test data.")
+
+    st.caption(
+        "Higher R² indicates a better fit to the test data."
+    )
 
     r2_chart = (
         metrics
@@ -1545,9 +1652,11 @@ elif page == "Model Performance":
         .set_index("Model")[["R2 Score"]]
     )
 
-    st.bar_chart(r2_chart, color=GREEN)
+    st.bar_chart(
+        r2_chart,
+        color=GREEN
+    )
 
-    # SELECTED MODEL
     st.markdown("### Selected Model")
 
     st.success(
@@ -1564,7 +1673,10 @@ elif page == "Model Performance":
         "been established."
     )
 
+    # ----------------------------------------------
     # WASTE REDUCTION SIMULATION
+    # ----------------------------------------------
+
     st.markdown("### Waste Reduction Simulation")
 
     sim_table = load_simulation()
@@ -1592,7 +1704,10 @@ elif page == "Model Performance":
             "Run waste_simulation.py to generate this table."
         )
 
+    # ----------------------------------------------
     # HELD-OUT RECORD TESTING
+    # ----------------------------------------------
+
     st.markdown("### Test a Held-out Record")
 
     test = df[
