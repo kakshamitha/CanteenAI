@@ -1,4 +1,3 @@
-
 import base64
 import html
 from pathlib import Path
@@ -615,71 +614,6 @@ if page == "Dashboard":
             f"Could not retrieve latest attendance: {exc}"
         )
 
-    k1, k2, k3, k4 = st.columns(4)
-
-    k1.metric(
-        "Historical average waste",
-        f"{avg_waste:.2f}%",
-        help="Average share of prepared food that was wasted in the dataset."
-    )
-
-    model_row = None
-    current_row = None
-
-    if sim is not None:
-
-        match_model = sim[
-            sim["Strategy"] == "Model + 10% buffer"
-        ]
-
-        match_current = sim[
-            sim["Strategy"] == "Current practice"
-        ]
-
-        if not match_model.empty and not match_current.empty:
-
-            model_row = match_model.iloc[0]
-            current_row = match_current.iloc[0]
-
-    if model_row is not None:
-
-        k2.metric(
-            "Waste with model (+10% buffer)",
-            f"{model_row['Waste %']:.2f}%",
-            delta=f"{model_row['Waste %'] - current_row['Waste %']:+.2f} pts",
-            delta_color="inverse",
-            help="Simulated on the held-out test period."
-        )
-
-    else:
-
-        k2.metric(
-            "Waste with model (+10% buffer)",
-            "—",
-            help="Run waste_simulation.py to generate this value."
-        )
-
-    k3.metric(
-        "Model error (MAE)",
-        f"{SELECTED_MODEL_MAE:.2f} kg",
-        help=f"Gradient Boosting. R² = {SELECTED_MODEL_R2}."
-    )
-
-    if latest_attendance is not None:
-
-        k4.metric(
-            "Latest attendance",
-            f"{latest_attendance}",
-            help=f"Students present on {latest_date.strftime('%d %B %Y')}."
-        )
-
-    else:
-
-        k4.metric(
-            "Latest attendance",
-            "—"
-        )
-
     # ----------------------------------------------
     # TREND AND MEAL CHARTS
     # ----------------------------------------------
@@ -914,39 +848,72 @@ elif page == "Predict Demand":
                 st.stop()
 
             # --------------------------------------
-            # FIXED: GET ATTENDANCE DATES
+            # GET ATTENDANCE DATES
             # --------------------------------------
 
             try:
-
                 attendance_dates = get_attendance_dates()
 
             except Exception as exc:
-
                 st.error(
                     f"Could not retrieve attendance dates: {exc}"
                 )
-
                 st.stop()
 
-            if attendance_dates.empty:
+            # Handle DataFrame or list return types
+            available_dates = []
 
-                st.warning(
-                    "No saved attendance records found. "
-                    "Please mark and save attendance first."
-                )
+            if isinstance(attendance_dates, pd.DataFrame):
 
-                st.stop()
+                if (
+                    not attendance_dates.empty
+                    and "attendance_date" in attendance_dates.columns
+                ):
+                    raw_dates = attendance_dates["attendance_date"].tolist()
+                else:
+                    raw_dates = []
 
-            available_dates = pd.to_datetime(
-                attendance_dates["attendance_date"],
-                errors="coerce"
-            ).dropna().dt.date.tolist()
+            elif isinstance(attendance_dates, list):
+
+                raw_dates = []
+
+                for item in attendance_dates:
+
+                    if isinstance(item, dict):
+                        raw_dates.append(
+                            item.get("attendance_date")
+                        )
+                    else:
+                        raw_dates.append(item)
+
+            else:
+                raw_dates = []
+
+            # Convert values into Python dates
+            for item in raw_dates:
+
+                if item is not None:
+
+                    parsed_date = pd.to_datetime(
+                        item,
+                        errors="coerce"
+                    )
+
+                    if not pd.isna(parsed_date):
+                        available_dates.append(
+                            parsed_date.date()
+                        )
+
+            # Remove duplicate dates and sort
+            available_dates = sorted(
+                set(available_dates)
+            )
 
             if not available_dates:
 
                 st.warning(
-                    "No valid attendance dates found."
+                    "No saved attendance records found. "
+                    "Please mark and save attendance first."
                 )
 
                 st.stop()
@@ -956,6 +923,9 @@ elif page == "Predict Demand":
                 available_dates,
                 format_func=lambda d: d.strftime("%d %B %Y")
             )
+
+            # Day of week derived from the selected date
+            day = DAYS[date.weekday()]
 
             # --------------------------------------
             # GET PRESENT COUNT
@@ -972,39 +942,6 @@ elif page == "Predict Demand":
                 )
 
                 st.stop()
-
-            if residents is None:
-
-                st.error(
-                    "Attendance has not been saved for this date."
-                )
-
-                st.stop()
-
-            min_train = int(
-                df["residents_present"].quantile(0.05)
-            )
-
-            if residents < min_train:
-
-                st.warning(
-                    f"Attendance ({residents}) is far below the "
-                    f"training range (typically {min_train}+). "
-                    "The prediction may be unreliable."
-                )
-
-            day = date.strftime("%A")
-
-            st.markdown(
-                '<div class="stat-row">'
-                '<div class="stat"><div class="stat-label">'
-                'Students present (saved)</div>'
-                f'<div class="stat-value">{residents}</div></div>'
-                '<div class="stat"><div class="stat-label">Day</div>'
-                f'<div class="stat-value">{day}</div></div>'
-                '</div>',
-                unsafe_allow_html=True
-            )
 
             # --------------------------------------
             # PREDICTION FORM

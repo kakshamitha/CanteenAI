@@ -1,873 +1,450 @@
-
-import random
-import re
 import sqlite3
-from contextlib import contextmanager
-from datetime import date
+from contextlib import closing
+from datetime import date as date_type
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 
-# ==================================================
-# CONFIGURATION
-# ==================================================
+# --------------------------------------------------
+# FILE PATHS
+# --------------------------------------------------
 
-MAX_STUDENTS = 500
+BASE_DIR = Path(__file__).resolve().parent
 
-DATA_DIR = Path(__file__).parent / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-DB_PATH = DATA_DIR / "canteen_attendance.db"
+DB_PATH = BASE_DIR / "data" / "canteen_attendance.db"
 
 
-# ==================================================
-# DATABASE CONNECTION
-# ==================================================
+# --------------------------------------------------
+# DATABASE HELPERS
+# --------------------------------------------------
 
-@contextmanager
-def database():
-    """Open, commit/rollback and safely close SQLite connection."""
+def get_connection():
+    """Open a connection to the attendance database."""
 
-    conn = sqlite3.connect(
-        str(DB_PATH),
-        timeout=30,
-        check_same_thread=False
-    )
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 30000")
-
-    try:
-        yield conn
-        conn.commit()
-
-    except Exception:
-        conn.rollback()
-        raise
-
-    finally:
-        conn.close()
+    return sqlite3.connect(DB_PATH)
 
 
-# ==================================================
-# INITIALIZE DATABASE
-# ==================================================
+def init_db():
+    """
+    Create the tables if they do not exist yet.
 
-def initialize_database():
-    """Create database tables and ensure student IDs exist."""
+    The structure matches the existing database:
+        students(id)
+        attendance(attendance_date, student_id, present)
+    """
 
-    with database() as conn:
+    with closing(get_connection()) as conn:
 
-        conn.execute("""
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS students (
                 id INTEGER PRIMARY KEY AUTOINCREMENT
             )
-        """)
+            """
+        )
 
-        conn.execute("""
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS attendance (
                 attendance_date TEXT NOT NULL,
                 student_id INTEGER NOT NULL,
-                present INTEGER NOT NULL
-                    CHECK (present IN (0, 1)),
+                present INTEGER NOT NULL,
                 PRIMARY KEY (attendance_date, student_id),
-                FOREIGN KEY (student_id)
-                    REFERENCES students(id)
+                FOREIGN KEY (student_id) REFERENCES students(id)
             )
-        """)
+            """
+        )
 
-        current_count = conn.execute(
-            "SELECT COUNT(*) FROM students"
-        ).fetchone()[0]
-
-        remaining = MAX_STUDENTS - current_count
-
-        if remaining > 0:
-            conn.executemany(
-                "INSERT INTO students DEFAULT VALUES",
-                [()] * remaining
-            )
+        conn.commit()
 
 
-# ==================================================
-# GET SAVED ATTENDANCE DATES
-# ==================================================
+def _to_iso(value):
+    """Convert a date, datetime or string into YYYY-MM-DD."""
+
+    return pd.to_datetime(value).date().isoformat()
+
+
+# --------------------------------------------------
+# STUDENT FUNCTIONS
+# --------------------------------------------------
+
+def get_students():
+    """Return all students as a DataFrame with a student_id column."""
+
+    init_db()
+
+    with closing(get_connection()) as conn:
+
+        return pd.read_sql_query(
+            "SELECT id AS student_id FROM students ORDER BY id",
+            conn
+        )
+
+
+def add_students(count):
+    """Add a number of new students (ids are generated automatically)."""
+
+    init_db()
+
+    with closing(get_connection()) as conn:
+
+        for _ in range(int(count)):
+            conn.execute("INSERT INTO students DEFAULT VALUES")
+
+        conn.commit()
+
+
+def delete_student(student_id):
+    """Remove a student and their attendance records."""
+
+    init_db()
+
+    with closing(get_connection()) as conn:
+
+        conn.execute(
+            "DELETE FROM attendance WHERE student_id = ?",
+            (int(student_id),)
+        )
+
+        conn.execute(
+            "DELETE FROM students WHERE id = ?",
+            (int(student_id),)
+        )
+
+        conn.commit()
+
+
+# --------------------------------------------------
+# ATTENDANCE FUNCTIONS
+# --------------------------------------------------
 
 def get_attendance_dates():
-    """Return all dates for which attendance has been saved."""
+    """Return a DataFrame with one column, attendance_date."""
 
-    initialize_database()
+    init_db()
 
-    with database() as conn:
+    with closing(get_connection()) as conn:
 
-        attendance_dates = pd.read_sql_query(
+        dates = pd.read_sql_query(
+            "SELECT DISTINCT attendance_date "
+            "FROM attendance ORDER BY attendance_date",
+            conn
+        )
+
+    return dates
+
+
+def get_present_count(attendance_date):
+    """Return the number of students marked present on a date."""
+
+    init_db()
+
+    iso_date = _to_iso(attendance_date)
+
+    with closing(get_connection()) as conn:
+
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM attendance "
+            "WHERE attendance_date = ? AND present = 1",
+            (iso_date,)
+        )
+
+        count = cursor.fetchone()[0]
+
+    return int(count)
+
+
+def load_attendance(attendance_date):
+    """Return saved attendance for a date (student_id, present)."""
+
+    init_db()
+
+    iso_date = _to_iso(attendance_date)
+
+    with closing(get_connection()) as conn:
+
+        return pd.read_sql_query(
+            "SELECT student_id, present FROM attendance "
+            "WHERE attendance_date = ?",
+            conn,
+            params=(iso_date,)
+        )
+
+
+def save_attendance(attendance_date, marked_df):
+    """
+    Save attendance for a date.
+
+    marked_df must have the columns: student_id, Present (bool).
+    """
+
+    init_db()
+
+    iso_date = _to_iso(attendance_date)
+
+    rows = [
+        (
+            iso_date,
+            int(r["student_id"]),
+            1 if bool(r["Present"]) else 0
+        )
+        for _, r in marked_df.iterrows()
+    ]
+
+    with closing(get_connection()) as conn:
+
+        conn.execute(
+            "DELETE FROM attendance WHERE attendance_date = ?",
+            (iso_date,)
+        )
+
+        conn.executemany(
+            "INSERT INTO attendance "
+            "(attendance_date, student_id, present) VALUES (?, ?, ?)",
+            rows
+        )
+
+        conn.commit()
+
+
+def get_attendance_summary():
+    """Return present, absent and total counts for every saved date."""
+
+    init_db()
+
+    with closing(get_connection()) as conn:
+
+        return pd.read_sql_query(
             """
-            SELECT DISTINCT attendance_date
+            SELECT
+                attendance_date AS "Date",
+                SUM(CASE WHEN present = 1 THEN 1 ELSE 0 END)
+                    AS "Present",
+                SUM(CASE WHEN present = 0 THEN 1 ELSE 0 END)
+                    AS "Absent",
+                COUNT(*) AS "Total"
             FROM attendance
+            GROUP BY attendance_date
             ORDER BY attendance_date DESC
             """,
             conn
         )
 
-    return attendance_dates
 
-
-# ==================================================
-# STUDENT FUNCTIONS
-# ==================================================
-
-def get_students():
-
-    initialize_database()
-
-    with database() as conn:
-
-        rows = conn.execute(
-            "SELECT id FROM students ORDER BY id"
-        ).fetchall()
-
-    return [row[0] for row in rows]
-
-
-def get_total_students():
-
-    initialize_database()
-
-    with database() as conn:
-
-        result = conn.execute(
-            "SELECT COUNT(*) FROM students"
-        ).fetchone()
-
-    return result[0]
-
-
-def register_students(number):
-
-    initialize_database()
-
-    with database() as conn:
-
-        current_count = conn.execute(
-            "SELECT COUNT(*) FROM students"
-        ).fetchone()[0]
-
-        remaining = MAX_STUDENTS - current_count
-
-        number = min(int(number), remaining)
-
-        if number > 0:
-
-            conn.executemany(
-                "INSERT INTO students DEFAULT VALUES",
-                [()] * number
-            )
-
-    return number
-
-
-def parse_student_id(value):
-    """Accept S001, s001 or 1."""
-
-    if value is None:
-        return None
-
-    match = re.fullmatch(
-        r"S?(\d+)",
-        str(value).strip(),
-        flags=re.IGNORECASE
-    )
-
-    if not match:
-        return None
-
-    student_id = int(match.group(1))
-
-    if 1 <= student_id <= MAX_STUDENTS:
-        return student_id
-
-    return None
-
-
-def get_student_label(student_id):
-
-    return f"S{int(student_id):03d}"
-
-
-# ==================================================
-# ATTENDANCE FUNCTIONS
-# ==================================================
-
-def get_attendance(selected_date):
-
-    initialize_database()
-
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    with database() as conn:
-
-        rows = conn.execute(
-            """
-            SELECT student_id, present
-            FROM attendance
-            WHERE attendance_date = ?
-            ORDER BY student_id
-            """,
-            (str(selected_date),)
-        ).fetchall()
-
-    return {
-        student_id: bool(present)
-        for student_id, present in rows
-    }
-
-
-def get_present_count(selected_date):
-
-    initialize_database()
-
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    with database() as conn:
-
-        result = conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM attendance
-            WHERE attendance_date = ?
-            AND present = 1
-            """,
-            (str(selected_date),)
-        ).fetchone()
-
-    return result[0]
-
-
-def set_status(student_id, selected_date, present):
-    """Save one student's attendance."""
-
-    initialize_database()
-
-    student_id = parse_student_id(student_id)
-
-    if student_id is None:
-        return
-
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    with database() as conn:
-
-        registered = conn.execute(
-            "SELECT 1 FROM students WHERE id = ?",
-            (student_id,)
-        ).fetchone()
-
-        if registered is None:
-            return
-
-        conn.execute(
-            """
-            INSERT INTO attendance (
-                attendance_date,
-                student_id,
-                present
-            )
-            VALUES (?, ?, ?)
-
-            ON CONFLICT(attendance_date, student_id)
-            DO UPDATE SET present = excluded.present
-            """,
-            (
-                str(selected_date),
-                student_id,
-                int(bool(present))
-            )
-        )
-
-
-def set_all_status(selected_date, present):
-    """Mark all registered students Present or Absent."""
-
-    initialize_database()
-
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    students = get_students()
-
-    with database() as conn:
-
-        conn.executemany(
-            """
-            INSERT INTO attendance (
-                attendance_date,
-                student_id,
-                present
-            )
-            VALUES (?, ?, ?)
-
-            ON CONFLICT(attendance_date, student_id)
-            DO UPDATE SET present = excluded.present
-            """,
-            [
-                (
-                    str(selected_date),
-                    student_id,
-                    int(bool(present))
-                )
-                for student_id in students
-            ]
-        )
-
-
-def mark_students_present(student_ids, selected_date):
-
-    for student_id in student_ids:
-
-        parsed_id = parse_student_id(student_id)
-
-        if parsed_id is not None:
-            set_status(
-                parsed_id,
-                selected_date,
-                True
-            )
-
-
-def ensure_rows(selected_date):
-    """Create absent records for students not yet marked."""
-
-    initialize_database()
-
-    if isinstance(selected_date, date):
-        selected_date = selected_date.isoformat()
-
-    students = get_students()
-
-    with database() as conn:
-
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO attendance (
-                attendance_date,
-                student_id,
-                present
-            )
-            VALUES (?, ?, 0)
-            """,
-            [
-                (str(selected_date), student_id)
-                for student_id in students
-            ]
-        )
-
-
-# ==================================================
-# ATTENDANCE PAGE
-# ==================================================
+# --------------------------------------------------
+# STREAMLIT PAGE
+# --------------------------------------------------
 
 def render_attendance_page():
+    """Render the Student Attendance page."""
 
-    initialize_database()
+    init_db()
 
     st.title("Student Attendance")
 
-    st.write(
-        "Register anonymous student IDs and capture lunch "
-        "attendance by ID check-in, file upload or by tapping "
-        "Present / Absent."
+    st.markdown(
+        '<div class="muted">Mark daily attendance. The saved present '
+        'count is used on the Predict Demand page.</div>',
+        unsafe_allow_html=True
+    )
+
+    mark_tab, students_tab, records_tab = st.tabs(
+        ["Mark attendance", "Students", "Saved records"]
     )
 
     # ----------------------------------------------
-    # REGISTER STUDENTS
+    # TAB 1: MARK ATTENDANCE
     # ----------------------------------------------
 
-    st.subheader("Register Students")
+    with mark_tab:
 
-    total_students = get_total_students()
+        students = get_students()
 
-    remaining = MAX_STUDENTS - total_students
+        if students.empty:
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.metric(
-            "Total Registered Students",
-            total_students
-        )
-
-    with col2:
-        st.metric(
-            "Available Registration Slots",
-            remaining
-        )
-
-    if remaining > 0:
-
-        number_to_register = st.number_input(
-            "Number of students to register",
-            min_value=1,
-            max_value=remaining,
-            value=1,
-            step=1,
-            key="register_number"
-        )
-
-        if st.button(
-            "Register Students",
-            key="register_button"
-        ):
-
-            added = register_students(number_to_register)
-
-            st.success(
-                f"Successfully registered {added} students."
-            )
-
-            st.rerun()
-
-    else:
-
-        st.info(
-            "All 500 anonymous student IDs have been registered."
-        )
-
-    st.divider()
-
-    # ----------------------------------------------
-    # SELECT DATE
-    # ----------------------------------------------
-
-    st.subheader("Mark Lunch Attendance")
-
-    selected_date = st.date_input(
-        "Select Date",
-        value=date.today(),
-        key="attendance_date"
-    )
-
-    selected_date_string = selected_date.isoformat()
-
-    students = get_students()
-
-    attendance = get_attendance(selected_date_string)
-
-    # ----------------------------------------------
-    # ATTENDANCE SUMMARY
-    # ----------------------------------------------
-
-    present_count = sum(
-        1 for value in attendance.values()
-        if value
-    )
-
-    absent_count = sum(
-        1 for value in attendance.values()
-        if not value
-    )
-
-    not_marked = len(students) - len(attendance)
-
-    summary1, summary2, summary3, summary4 = st.columns(4)
-
-    summary1.metric("Present", present_count)
-    summary2.metric("Absent", absent_count)
-    summary3.metric("Not Marked", not_marked)
-    summary4.metric("Total", len(students))
-
-    st.divider()
-
-    # ----------------------------------------------
-    # OPTION 1: ID CHECK-IN
-    # ----------------------------------------------
-
-    st.subheader("Option 1: ID check-in (type or scan)")
-
-    st.caption(
-        "Enter or scan a student ID and press Mark Present."
-    )
-
-    with st.form("id_checkin_form"):
-
-        entered_id = st.text_input(
-            "Enter Student ID",
-            placeholder="Example: S001"
-        )
-
-        checkin_submit = st.form_submit_button(
-            "Mark Present"
-        )
-
-    if checkin_submit:
-
-        student_id = parse_student_id(entered_id)
-
-        if student_id is None or student_id not in students:
-
-            st.error(
-                "Invalid student ID. Use an ID between S001 and S500."
+            st.info(
+                "No students yet. Add students in the "
+                "Students tab first."
             )
 
         else:
 
-            set_status(
-                student_id,
-                selected_date_string,
-                True
+            selected_date = st.date_input(
+                "Attendance date",
+                value=date_type.today(),
+                key="attendance_date_input"
             )
 
-            st.success(
-                f"{get_student_label(student_id)} marked Present."
+            saved = load_attendance(selected_date)
+
+            table = students.merge(
+                saved,
+                on="student_id",
+                how="left"
             )
+
+            # Default to present when nothing has been saved yet
+            table["Present"] = table["present"].fillna(1).astype(int) == 1
+
+            table = table.rename(
+                columns={"student_id": "Student ID"}
+            )[["Student ID", "Present"]]
+
+            if not saved.empty:
+
+                st.caption(
+                    "Attendance already saved for this date. "
+                    "Saving again will overwrite it."
+                )
+
+            edited = st.data_editor(
+                table,
+                hide_index=True,
+                width="stretch",
+                disabled=["Student ID"],
+                column_config={
+                    "Present": st.column_config.CheckboxColumn(
+                        "Present"
+                    )
+                },
+                key=f"attendance_editor_{selected_date}"
+            )
+
+            present = int(edited["Present"].sum())
+            total = len(edited)
+
+            m1, m2, m3 = st.columns(3)
+
+            m1.metric("Present", present)
+            m2.metric("Absent", total - present)
+            m3.metric("Total", total)
+
+            if st.button(
+                "Save attendance",
+                type="primary",
+                key="save_attendance_button"
+            ):
+
+                to_save = edited.rename(
+                    columns={"Student ID": "student_id"}
+                )[["student_id", "Present"]]
+
+                save_attendance(selected_date, to_save)
+
+                st.success(
+                    f"Attendance saved for "
+                    f"{selected_date.strftime('%d %B %Y')}: "
+                    f"{present} present."
+                )
+
+    # ----------------------------------------------
+    # TAB 2: STUDENTS
+    # ----------------------------------------------
+
+    with students_tab:
+
+        current = get_students()
+
+        st.metric("Total students", len(current))
+
+        st.markdown("#### Add students")
+
+        with st.form("add_students_form"):
+
+            how_many = st.number_input(
+                "Number of students to add",
+                min_value=1,
+                max_value=1000,
+                value=1,
+                step=1
+            )
+
+            add_clicked = st.form_submit_button(
+                "Add students",
+                type="primary"
+            )
+
+        if add_clicked:
+
+            add_students(how_many)
+
+            st.success(f"Added {int(how_many)} student(s).")
 
             st.rerun()
 
-    st.divider()
+        if not current.empty:
 
-    # ----------------------------------------------
-    # OPTION 2: CSV UPLOAD
-    # ----------------------------------------------
+            st.markdown("#### Student list")
 
-    st.subheader("Option 2: Upload attendance CSV")
-
-    st.caption(
-        "Upload a CSV containing a student_id column. "
-        "You can optionally include a present or status column."
-    )
-
-    uploaded_file = st.file_uploader(
-        "Upload CSV file",
-        type=["csv"],
-        key="attendance_csv"
-    )
-
-    if uploaded_file is not None:
-
-        try:
-
-            uploaded_df = pd.read_csv(uploaded_file)
-
-            uploaded_df.columns = [
-                str(column).strip().lower()
-                for column in uploaded_df.columns
-            ]
-
-            if "student_id" not in uploaded_df.columns:
-
-                st.error(
-                    "Your CSV must contain a student_id column."
-                )
-
-            else:
-
-                st.dataframe(
-                    uploaded_df.head(10),
-                    width="stretch"
-                )
-
-                if st.button(
-                    "Import Attendance",
-                    key="import_attendance"
-                ):
-
-                    imported = 0
-                    invalid = 0
-
-                    for _, row in uploaded_df.iterrows():
-
-                        student_id = parse_student_id(
-                            row["student_id"]
-                        )
-
-                        if (
-                            student_id is None
-                            or student_id not in students
-                        ):
-                            invalid += 1
-                            continue
-
-                        if "present" in uploaded_df.columns:
-
-                            value = str(
-                                row["present"]
-                            ).strip().lower()
-
-                            is_present = value in [
-                                "1", "true", "yes",
-                                "present", "p"
-                            ]
-
-                        elif "status" in uploaded_df.columns:
-
-                            value = str(
-                                row["status"]
-                            ).strip().lower()
-
-                            is_present = value in [
-                                "present", "p", "yes",
-                                "true", "1"
-                            ]
-
-                        else:
-
-                            is_present = True
-
-                        set_status(
-                            student_id,
-                            selected_date_string,
-                            is_present
-                        )
-
-                        imported += 1
-
-                    st.success(
-                        f"Imported {imported} attendance records."
-                    )
-
-                    if invalid:
-
-                        st.warning(
-                            f"{invalid} invalid student IDs were skipped."
-                        )
-
-                    st.rerun()
-
-        except Exception as error:
-
-            st.error(
-                f"Could not read CSV: {error}"
-            )
-
-    st.divider()
-
-    # ----------------------------------------------
-    # OPTION 3: DEMO ATTENDANCE
-    # ----------------------------------------------
-
-    st.subheader("Option 3: Simulate attendance")
-
-    st.caption(
-        "This creates sample attendance for demonstration purposes."
-    )
-
-    if st.button(
-        "Generate Demo Attendance",
-        key="demo_attendance"
-    ):
-
-        demo_present_count = int(len(students) * 0.80)
-
-        selected_students = random.sample(
-            students,
-            demo_present_count
-        )
-
-        set_all_status(
-            selected_date_string,
-            False
-        )
-
-        mark_students_present(
-            selected_students,
-            selected_date_string
-        )
-
-        st.success(
-            "Demo attendance generated successfully."
-        )
-
-        st.rerun()
-
-    st.divider()
-
-    # ----------------------------------------------
-    # OPTION 4: TAP PRESENT OR ABSENT
-    # ----------------------------------------------
-
-    st.subheader("Option 4: Tap Present or Absent")
-
-    st.caption(
-        "Each tap is saved immediately. No Save button needed."
-    )
-
-    # Search students
-    search = st.text_input(
-        "Search Student ID",
-        placeholder="Search S001, S002...",
-        key="attendance_search"
-    )
-
-    filtered_students = students
-
-    if search.strip():
-
-        search = search.strip().upper()
-
-        filtered_students = [
-            student_id
-            for student_id in students
-            if search in get_student_label(student_id).upper()
-        ]
-
-    # Pagination
-    page_size = 25
-
-    total_pages = max(
-        1,
-        (len(filtered_students) + page_size - 1) // page_size
-    )
-
-    page_number = st.number_input(
-        "Page",
-        min_value=1,
-        max_value=total_pages,
-        value=1,
-        step=1,
-        key="attendance_page"
-    )
-
-    start_index = (int(page_number) - 1) * page_size
-    end_index = start_index + page_size
-
-    page_students = filtered_students[
-        start_index:end_index
-    ]
-
-    st.caption(
-        f"Showing {start_index + 1 if page_students else 0} "
-        f"to {min(end_index, len(filtered_students))} "
-        f"of {len(filtered_students)} students."
-    )
-
-    # ----------------------------------------------
-    # STUDENT ATTENDANCE BUTTONS
-    # ----------------------------------------------
-
-    for student_id in page_students:
-
-        label = get_student_label(student_id)
-
-        current_status = attendance.get(student_id)
-
-        col1, col2, col3 = st.columns([2, 1, 1])
-
-        present_key = f"present_{selected_date_string}_{student_id}"
-        absent_key = f"absent_{selected_date_string}_{student_id}"
-
-        # Button colours
-        st.html(
-            f"""
-            <style>
-            .st-key-{present_key} button {{
-                background-color: {
-                    "#28a745" if current_status is True else "transparent"
-                };
-                color: {
-                    "white" if current_status is True else "inherit"
-                };
-                border: 1px solid {
-                    "#28a745" if current_status is True else "#cccccc"
-                };
-            }}
-
-            .st-key-{absent_key} button {{
-                background-color: {
-                    "#dc3545" if current_status is False else "transparent"
-                };
-                color: {
-                    "white" if current_status is False else "inherit"
-                };
-                border: 1px solid {
-                    "#dc3545" if current_status is False else "#cccccc"
-                };
-            }}
-            </style>
-            """
-        )
-
-        # Student details
-        with col1:
-
-            st.write(f"**{label}**")
-
-            if current_status is True:
-                st.caption("Current status: Present")
-
-            elif current_status is False:
-                st.caption("Current status: Absent")
-
-            else:
-                st.caption("Current status: Not marked")
-
-        # Present button
-        with col2:
-
-            st.button(
-                "Present",
-                key=present_key,
+            st.dataframe(
+                current,
                 width="stretch",
-                on_click=set_status,
-                args=(
-                    student_id,
-                    selected_date_string,
-                    True
-                )
+                hide_index=True
             )
 
-        # Absent button
-        with col3:
+            to_delete = st.selectbox(
+                "Remove a student",
+                current["student_id"].tolist(),
+                key="delete_student_select"
+            )
 
-            st.button(
-                "Absent",
-                key=absent_key,
+            if st.button("Remove student", key="delete_student_button"):
+
+                delete_student(to_delete)
+
+                st.success("Student removed.")
+
+                st.rerun()
+
+    # ----------------------------------------------
+    # TAB 3: SAVED RECORDS
+    # ----------------------------------------------
+
+    with records_tab:
+
+        summary = get_attendance_summary()
+
+        if summary.empty:
+
+            st.info("No attendance has been saved yet.")
+
+        else:
+
+            st.dataframe(
+                summary,
                 width="stretch",
-                on_click=set_status,
-                args=(
-                    student_id,
-                    selected_date_string,
-                    False
-                )
+                hide_index=True
             )
 
-    st.divider()
+            view_date = st.selectbox(
+                "View a date",
+                summary["Date"].tolist(),
+                key="records_view_date"
+            )
 
-    # ----------------------------------------------
-    # FINAL ATTENDANCE SUMMARY
-    # ----------------------------------------------
+            with closing(get_connection()) as conn:
 
-    latest_present = get_present_count(
-        selected_date_string
-    )
+                detail = pd.read_sql_query(
+                    """
+                    SELECT
+                        student_id AS "Student ID",
+                        CASE WHEN present = 1
+                            THEN 'Present' ELSE 'Absent'
+                        END AS "Status"
+                    FROM attendance
+                    WHERE attendance_date = ?
+                    ORDER BY student_id
+                    """,
+                    conn,
+                    params=(view_date,)
+                )
 
-    st.subheader("Attendance Summary")
-
-    st.metric(
-        "Students Present for Lunch",
-        latest_present
-    )
-
-    st.caption(
-        "Attendance is recorded separately for each date."
-    )
-
-def get_attendance_dates():
-    """Return all saved attendance dates."""
-
-    initialize_database()
-
-    with database() as conn:
-        df = pd.read_sql_query(
-            """
-            SELECT DISTINCT attendance_date
-            FROM attendance
-            ORDER BY attendance_date DESC
-            """,
-            conn
-        )
-
-    return df["attendance_date"].tolist()
+            st.dataframe(
+                detail,
+                width="stretch",
+                hide_index=True
+            )
