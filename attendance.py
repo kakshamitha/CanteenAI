@@ -854,3 +854,15 @@ def render_attendance_page():
     st.caption(
         "Attendance is recorded separately for each date."
     )
+def get_attendance_dates():
+    with get_connection() as conn:
+        df = pd.read_sql_query(
+            """
+            SELECT DISTINCT attendance_date
+            FROM attendance
+            ORDER BY attendance_date DESC
+            """,
+            conn
+        )
+
+    return df["attendance_date"].tolist()
